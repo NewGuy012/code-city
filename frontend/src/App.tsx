@@ -94,11 +94,6 @@ function parquetBaseUrl(owner: string, repo: string): string {
   return `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/parquet`;
 }
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 const IDLE_SLEEP_MS = 45_000;
 
 export function App() {
@@ -147,7 +142,7 @@ export function App() {
   const [dataMap, setDataMap] = useState<DataMapMode>("living");
   const [viewMode, setViewMode] = useState<"2d" | "3d">("2d");
   const [appMode, setAppMode] = useState<AppMode>("explore");
-  const [showTraffic, setShowTraffic] = useState(() => !prefersReducedMotion());
+  const [showTraffic, setShowTraffic] = useState(false);
   const showTrafficRef = useRef(showTraffic);
   showTrafficRef.current = showTraffic;
   const [ambientSleeping, setAmbientSleeping] = useState(false);

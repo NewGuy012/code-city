@@ -293,16 +293,28 @@ def test_live_studio_e2e_2d_datamaps_tour_notes_3d_timescrub_and_quack(tmp_path:
                 expect(page.locator('[data-testid="utilities-menu-btn"]')).to_be_visible()
                 _assert_no_hud_overlap(page)
 
-                # Traffic defaults ON with capped low-hardware RAF; toggling OFF yields 0 idle RAF
+                # Traffic defaults OFF (0 idle RAF); toggling ON runs capped low-hardware RAF
                 page.wait_for_timeout(250)
-                capped_raf = _measure_raf_in_window(page, 300)
-                assert capped_raf <= 14, f"Expected capped <= 30fps traffic RAF, got {capped_raf}"
+                _assert_zero_idle_raf(page, "2D (Traffic OFF default)")
 
                 page.click('[data-testid="camera-view-btn"]')
                 page.wait_for_selector('[data-testid="camera-view-popover"]', timeout=5000)
                 expect(page.locator('[data-testid="toggle-traffic-btn"]')).to_have_attribute(
+                    "aria-pressed", "false"
+                )
+                page.click('[data-testid="toggle-traffic-btn"]')
+                expect(page.locator('[data-testid="toggle-traffic-btn"]')).to_have_attribute(
                     "aria-pressed", "true"
                 )
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(250)
+                capped_raf = _measure_raf_in_window(page, 300)
+                assert 1 <= capped_raf <= 14, (
+                    f"Expected capped <= 30fps traffic RAF, got {capped_raf}"
+                )
+
+                page.click('[data-testid="camera-view-btn"]')
+                page.wait_for_selector('[data-testid="camera-view-popover"]', timeout=5000)
                 page.click('[data-testid="toggle-traffic-btn"]')
                 expect(page.locator('[data-testid="toggle-traffic-btn"]')).to_have_attribute(
                     "aria-pressed", "false"
