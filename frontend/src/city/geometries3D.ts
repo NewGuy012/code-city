@@ -4,6 +4,7 @@ import type { BuildingArchetype, DataMapMode, FileMetric } from "../types/city";
 import { WORLD_CENTER_X, WORLD_CENTER_Z } from "./cameraStore";
 import {
   type ConnectionRole,
+  type DataMapContext,
   buildingPalette,
   buildingVariantIndex,
   computeBuildingHeight,
@@ -91,6 +92,7 @@ export function buildingColor3D(
   impactedHop: Map<string, number>,
   connectionRoles?: Map<string, ConnectionRole>,
   dockConsumers?: ReadonlySet<string>,
+  dataMapCtx?: DataMapContext,
 ): string {
   if (selectedFile && connectionRoles && connectionRoles.size > 1) {
     const role = connectionRoles.get(file.file_path);
@@ -111,7 +113,7 @@ export function buildingColor3D(
   if (!selectedFile && dockConsumers && dockConsumers.size > 0) {
     return dockConsumers.has(file.file_path) ? "#f97316" : "#64748b";
   }
-  return buildingPalette(file, dataMap).left;
+  return buildingPalette(file, dataMap, dataMapCtx).left;
 }
 
 const ARCHETYPE_BLOCK_PARTS: Record<BuildingArchetype, BuildingBlockPart[]> = {

@@ -5,6 +5,7 @@ import {
   EyeOff,
   Gamepad2,
   Map,
+  MapPin,
   MoreHorizontal,
   Power,
   Search,
@@ -27,6 +28,9 @@ interface ModeAndUtilitiesBarProps {
   onTogglePopover: (id: Exclude<HudPopoverId, null>) => void;
   onClosePopover: () => void;
   onOpenSearch: () => void;
+  questCompleted?: number;
+  questTotal?: number;
+  onOpenQuests?: () => void;
   onOpenHealthModal: () => void;
   onOpenWelcome: () => void;
   onStartTour: () => void;
@@ -70,6 +74,9 @@ export function ModeAndUtilitiesBar({
   onTogglePopover,
   onClosePopover,
   onOpenSearch,
+  questCompleted = 0,
+  questTotal = 0,
+  onOpenQuests,
   onOpenHealthModal,
   onOpenWelcome,
   onStartTour,
@@ -204,6 +211,21 @@ export function ModeAndUtilitiesBar({
       >
         <Search className="h-3.5 w-3.5" />
       </button>
+
+      {appMode === "explore" && onOpenQuests && questTotal > 0 && (
+        <button
+          type="button"
+          data-testid="explorer-quests-btn"
+          onClick={onOpenQuests}
+          title="Explorer Log & Comprehension Quests"
+          className="flex h-7 items-center gap-1 rounded-lg bg-teal-500/15 px-1.5 font-mono text-[10px] font-semibold text-teal-200 ring-1 ring-teal-400/25 transition hover:bg-teal-500/25"
+        >
+          <MapPin className="h-3 w-3 shrink-0 text-teal-300" />
+          <span>
+            {questCompleted}/{questTotal}
+          </span>
+        </button>
+      )}
 
       <div className="h-4 w-px bg-white/10" />
 

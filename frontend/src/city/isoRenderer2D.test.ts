@@ -21,6 +21,7 @@ import {
   buildDockConsumerSet,
   buildingPalette,
   canvasCursorClass,
+  computeFileTrafficLoadMap,
   interpolateVehiclePosition,
   isAnalyticalDataMap,
   selectFaultLines,
@@ -481,5 +482,36 @@ describe("isoRenderer2D projection", () => {
     });
     expect(dockHits.length).toBe(1);
     expect(dockHits[0].dep.package_name).toBe("fastapi");
+
+    // Phase 3 lenses: architecture, traffic, and explored fog-of-war
+    expect(isAnalyticalDataMap("architecture")).toBe(true);
+    expect(isAnalyticalDataMap("traffic")).toBe(true);
+    expect(isAnalyticalDataMap("explored")).toBe(true);
+
+    const archPal = buildingPalette(fullFile, "architecture");
+    expect(archPal.left).toBe("#d97706");
+
+    const loadMap = computeFileTrafficLoadMap(
+      [fullFile, { ...fullFile, file_path: "leaf.py", layout_x: 36 }],
+      [
+        { snapshot_idx: 0, source_file: fullFile.file_path, target_file: "leaf.py" },
+        { snapshot_idx: 0, source_file: "caller.py", target_file: fullFile.file_path },
+      ],
+    );
+    expect(loadMap.get(fullFile.file_path)).toBe(1);
+    expect(loadMap.get("leaf.py")).toBe(0.5);
+    expect(buildingPalette(fullFile, "traffic", { trafficLoadByFile: loadMap }).left).toBe(
+      "#ef4444",
+    );
+
+    const exploredSet = new Set([fullFile.file_path]);
+    expect(buildingPalette(fullFile, "explored", { exploredFiles: exploredSet }).left).toBe(
+      "#14b8a6",
+    );
+    expect(
+      buildingPalette({ ...fullFile, file_path: "unseen.py" }, "explored", {
+        exploredFiles: exploredSet,
+      }).left,
+    ).toBe("#334155");
   });
 });

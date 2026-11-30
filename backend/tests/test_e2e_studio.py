@@ -25,6 +25,8 @@ def _assert_no_hud_overlap(page: Page) -> None:
         '[data-testid="economy-bar"]',
         '[data-testid="mode-utilities-bar"]',
         '[data-testid="journey-breadcrumbs"]',
+        '[data-testid="datamap-legend"]',
+        '[data-testid="city-chirper"]',
         '[data-testid="mayor-toolbar"]',
         '[data-testid="inspector-drawer"]',
         '[data-testid="supply-dock-card"]',
@@ -326,6 +328,9 @@ def test_live_studio_e2e_2d_datamaps_tour_notes_3d_timescrub_and_quack(tmp_path:
                 page.keyboard.press("Escape")
 
                 for mode in (
+                    "architecture",
+                    "traffic",
+                    "explored",
                     "hotspots",
                     "pollution",
                     "bus_factor",
@@ -334,7 +339,25 @@ def test_live_studio_e2e_2d_datamaps_tour_notes_3d_timescrub_and_quack(tmp_path:
                     "living",
                 ):
                     page.click(f'[data-testid="datamap-{mode}"]')
+                    if mode != "living":
+                        page.wait_for_selector('[data-testid="datamap-legend"]', timeout=5000)
                     page.wait_for_timeout(120)
+
+                # Phase 3: City Wire bulletin rotation & Explorer Quests log
+                page.wait_for_selector('[data-testid="city-chirper"]', timeout=5000)
+                if page.locator('[data-testid="city-chirper-next"]').count() > 0:
+                    page.click('[data-testid="city-chirper-next"]')
+                _assert_no_hud_overlap(page)
+
+                page.click('[data-testid="explorer-quests-btn"]')
+                page.wait_for_selector('[data-testid="explorer-quests-modal"]', timeout=5000)
+                assert "Inspect an Entry Gate" in page.inner_text(
+                    '[data-testid="explorer-quests-modal"]'
+                )
+                page.click(
+                    '[data-testid="explorer-quests-modal"] button[title="Close explorer quests"]'
+                )
+                expect(page.locator('[data-testid="explorer-quests-modal"]')).to_have_count(0)
 
                 # Reopen Mayor's Welcome Briefing from Utilities menu and pick a starting building
                 page.click('[data-testid="utilities-menu-btn"]')

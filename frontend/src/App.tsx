@@ -8,11 +8,13 @@ import type { GhostLot, SimVehicleRender } from "./city/isoRenderer2D";
 import { deriveStreetLinesAndPlazas } from "./city/streetGrid";
 import { AdvisorCouncilModal } from "./components/AdvisorCouncilModal";
 import { CameraControlsHUD } from "./components/CameraControlsHUD";
+import { CityChirper } from "./components/CityChirper";
 import { CitySearchModal, type CitySearchSelection } from "./components/CitySearchModal";
 import { CommuterTripCard } from "./components/CommuterTripCard";
-import { DataMapBar } from "./components/DataMapBar";
+import { DataMapBar, DataMapLegend } from "./components/DataMapBar";
 import { DisastersMenu } from "./components/DisastersMenu";
 import { EconomyBar } from "./components/EconomyBar";
+import { ExplorerQuestsModal } from "./components/ExplorerQuestsModal";
 import { HealthCardModal } from "./components/HealthCardModal";
 import { InspectorDrawer } from "./components/InspectorDrawer";
 import { JourneyBreadcrumbs } from "./components/JourneyBreadcrumbs";
@@ -39,6 +41,19 @@ import {
   buildHealthReport,
   buildTourLandmarks,
 } from "./data/cityDataClient";
+import {
+  type ExplorationProgress,
+  emptyExplorationProgress,
+  incrementCouplingInspect,
+  incrementOutageWave,
+  incrementTimeScrub,
+  incrementTraceFlow,
+  loadExplorationProgress,
+  markVisitedDock,
+  markVisitedFile,
+  saveExplorationProgress,
+} from "./game/explorationStore";
+import { evaluateExplorerQuests } from "./game/explorerQuests";
 import { type AdvisorMission, evaluateAdvisorMissions } from "./game/missions";
 import { buildRoadGraph, computeSelectedStreetRoutes } from "./game/roadGraph";
 import {
@@ -374,9 +389,41 @@ export function App() {
   const [analyzePct, setAnalyzePct] = useState<number | null>(null);
 
   const [advisorsOpen, setAdvisorsOpen] = useState(false);
+  const [explorerQuestsOpen, setExplorerQuestsOpen] = useState(false);
   const [disastersOpen, setDisastersOpen] = useState(false);
   const [missions, setMissions] = useState<AdvisorMission[]>([]);
   const [claimedMissions, setClaimedMissions] = useState<Set<string>>(() => new Set());
+  const activeRepoKey = activeRepo ? `${activeRepo.owner}/${activeRepo.repo}` : "";
+  const [exploreProgress, setExploreProgress] = useState<ExplorationProgress>(() =>
+    emptyExplorationProgress(),
+  );
+  useEffect(() => {
+    setExploreProgress(loadExplorationProgress(activeRepoKey));
+  }, [activeRepoKey]);
+  const updateExploreProgress = useCallback(
+    (updater: (prev: ExplorationProgress) => ExplorationProgress) => {
+      setExploreProgress((prev) => {
+        const next = updater(prev);
+        if (next !== prev && activeRepoKey) {
+          saveExplorationProgress(activeRepoKey, next);
+        }
+        return next;
+      });
+    },
+    [activeRepoKey],
+  );
+  const visitedFilesSet = useMemo(
+    () => new Set(exploreProgress.visitedFiles),
+    [exploreProgress.visitedFiles],
+  );
+  const explorerQuests = useMemo(
+    () => (effectiveBundle ? evaluateExplorerQuests(effectiveBundle, exploreProgress) : []),
+    [effectiveBundle, exploreProgress],
+  );
+  const completedExplorerCount = useMemo(
+    () => explorerQuests.filter((q) => q.completed).length,
+    [explorerQuests],
+  );
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [repoAuthors, setRepoAuthors] = useState<AuthorSummary[]>([]);
 
@@ -419,6 +466,8 @@ export function App() {
         sim.clearMilestoneEvent();
         sim.clearFloatingPopups();
         syncSimHud(true);
+      } else {
+        setExplorerQuestsOpen(false);
       }
       setAppMode(nextMode);
     },
@@ -430,6 +479,7 @@ export function App() {
       setSelectedFile(filePath);
       if (filePath === null) return;
       setSelectedDock(null);
+      updateExploreProgress((prev) => markVisitedFile(prev, filePath));
       if (opts?.historyIndex !== undefined) {
         const idx = opts.historyIndex;
         setVisitNav((prev) =>
@@ -446,7 +496,7 @@ export function App() {
         return { history: next, index: next.length - 1 };
       });
     },
-    [],
+    [updateExploreProgress],
   );
 
   const handleCanvasSelectFile = useCallback(
@@ -997,11 +1047,15 @@ export function App() {
     [effectiveBundle, flyToLot, selectFileWithHistory, visitNav.history],
   );
 
-  const handleSelectDock = useCallback((dep: ExternalDep, dockX: number) => {
-    setTourAutoPlay(false);
-    setSelectedFile(null);
-    setSelectedDock({ dep, dockX });
-  }, []);
+  const handleSelectDock = useCallback(
+    (dep: ExternalDep, dockX: number) => {
+      setTourAutoPlay(false);
+      setSelectedFile(null);
+      setSelectedDock({ dep, dockX });
+      updateExploreProgress((prev) => markVisitedDock(prev, dep.package_name));
+    },
+    [updateExploreProgress],
+  );
 
   const handleSelectVehicle = useCallback((vehicle: SimVehicleRender) => {
     setTourAutoPlay(false);
@@ -1023,9 +1077,10 @@ export function App() {
         setSelectedVehicle(veh);
       }
       setActiveTraceId(res.vehicleId);
+      updateExploreProgress(incrementTraceFlow);
       setToastMsg(`Tracing ${res.label}`);
     },
-    [effectiveBundle, sim],
+    [effectiveBundle, sim, updateExploreProgress],
   );
 
   const handleCutPowerWave = useCallback(
@@ -1060,10 +1115,11 @@ export function App() {
             )
           : new Set<string>();
       sim.triggerPowerOutageWave(filePath, impacted, greenbeltProtected, effectiveBundle);
+      updateExploreProgress(incrementOutageWave);
       soundEngine.playDisaster();
       syncSimHud(true);
     },
-    [appMode, blastRadius, effectiveBundle, overlayResult, sim, syncSimHud],
+    [appMode, blastRadius, effectiveBundle, overlayResult, sim, syncSimHud, updateExploreProgress],
   );
 
   const handleSearchSelection = useCallback(
@@ -1098,11 +1154,12 @@ export function App() {
         if (depObj) {
           setSelectedFile(null);
           setSelectedDock({ dep: depObj, dockX });
+          updateExploreProgress((prev) => markVisitedDock(prev, depObj.package_name));
         }
         setToastMsg(`Supply Dock: ${sel.packageName}`);
       }
     },
-    [effectiveBundle, handleFocusDistrict, handleFocusFile],
+    [effectiveBundle, handleFocusDistrict, handleFocusFile, updateExploreProgress],
   );
 
   useEffect(() => {
@@ -1470,6 +1527,7 @@ export function App() {
         streetSegments: streetGrid.segments,
         streetRoutes,
         trees: streetGrid.trees,
+        exploredFiles: visitedFilesSet,
         activeTool,
         onSelectFile: handleCanvasSelectFile,
         onSelectDock: handleSelectDock,
@@ -1617,6 +1675,12 @@ export function App() {
                       closePopover();
                       setSearchOpen(true);
                     }}
+                    questCompleted={completedExplorerCount}
+                    questTotal={explorerQuests.length}
+                    onOpenQuests={() => {
+                      closePopover();
+                      setExplorerQuestsOpen(true);
+                    }}
                     onOpenHealthModal={handleOpenHealthModal}
                     onOpenWelcome={() => setWelcomeModalOpen(true)}
                     onStartTour={handleStartTour}
@@ -1637,17 +1701,33 @@ export function App() {
             </div>
 
             {(activeToolMeta ||
+              (appMode === "explore" && effectiveBundle !== null) ||
+              dataMap !== "living" ||
               visitNav.history.length >= 2 ||
               (simState.activeDisaster && !simState.activeDisaster.resolved) ||
               loadingMsg ||
               toastMsg) && (
               <div className="flex flex-col items-center gap-1.5">
-                {visitNav.history.length >= 2 && (
-                  <JourneyBreadcrumbs
-                    history={visitNav.history}
-                    currentIndex={visitNav.index}
-                    onNavigateIndex={handleNavigateHistory}
-                  />
+                {(visitNav.history.length >= 2 ||
+                  dataMap !== "living" ||
+                  (appMode === "explore" && effectiveBundle !== null)) && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {visitNav.history.length >= 2 && (
+                      <JourneyBreadcrumbs
+                        history={visitNav.history}
+                        currentIndex={visitNav.index}
+                        onNavigateIndex={handleNavigateHistory}
+                      />
+                    )}
+                    {dataMap !== "living" && <DataMapLegend dataMap={dataMap} />}
+                    {appMode === "explore" && effectiveBundle && (
+                      <CityChirper
+                        bundle={effectiveBundle}
+                        visitedCount={exploreProgress.visitedFiles.length}
+                        onFocusFile={handleFocusFile}
+                      />
+                    )}
+                  </div>
                 )}
 
                 {activeToolMeta && ActiveToolIcon && activeTool !== "inspect" && (
@@ -1862,6 +1942,7 @@ export function App() {
                 onSelectFile={handleFocusFile}
                 onTraceFlow={handleTraceFlow}
                 onCutPower={handleCutPowerWave}
+                onInspectCoupling={() => updateExploreProgress(incrementCouplingInspect)}
                 outageActive={hasActiveOutage}
                 jumpLineRequest={jumpLineRequest}
                 onClose={() => {
@@ -1893,8 +1974,12 @@ export function App() {
                 onSelectSnapshot={(idx) => {
                   setIsPlayingTime(false);
                   setSnapshotIdx(idx);
+                  updateExploreProgress(incrementTimeScrub);
                 }}
-                onTogglePlay={() => setIsPlayingTime((p) => !p)}
+                onTogglePlay={() => {
+                  setIsPlayingTime((p) => !p);
+                  updateExploreProgress(incrementTimeScrub);
+                }}
               />
 
               <div className="ml-auto flex max-w-full flex-col items-end gap-2">
@@ -1978,6 +2063,17 @@ export function App() {
           }}
           onFocusFile={handleFocusFile}
           onClose={closeAdvisorsModal}
+        />
+
+        <ExplorerQuestsModal
+          open={appMode === "explore" && explorerQuestsOpen}
+          quests={explorerQuests}
+          visitedCount={exploreProgress.visitedFiles.length}
+          totalFiles={effectiveBundle?.files.length ?? 0}
+          onFocusFile={handleFocusFile}
+          onFocusPackage={(pkg) => handleSearchSelection({ type: "package", packageName: pkg })}
+          onEnableExploredLens={() => setDataMap("explored")}
+          onClose={() => setExplorerQuestsOpen(false)}
         />
 
         <DisastersMenu

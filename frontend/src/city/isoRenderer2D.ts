@@ -22,6 +22,7 @@ import {
   buildConnectionRoleMap,
   buildingPalette,
   computeBuildingHeight,
+  computeFileTrafficLoadMap,
   interpolateVehiclePosition,
   isAmbientVehicle,
   isAnalyticalDataMap,
@@ -107,6 +108,7 @@ export interface RenderStaticCityArgs {
   streetSegments?: StreetSegment[];
   streetRoutes?: StreetRouteRibbon[];
   trees?: CityTree[];
+  exploredFiles?: ReadonlySet<string>;
   dockHitsOut?: HitDock[];
 }
 
@@ -1096,6 +1098,7 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
     streetSegments,
     streetRoutes = [],
     trees = [],
+    exploredFiles,
     dockHitsOut,
   } = args;
 
@@ -1292,6 +1295,12 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
 
   const fileByPath = new Map<string, FileMetric>();
   const hits: HitBuilding[] = [];
+  const dataMapCtx =
+    dataMap === "traffic"
+      ? { trafficLoadByFile: computeFileTrafficLoadMap(files, imports) }
+      : dataMap === "explored"
+        ? { exploredFiles }
+        : undefined;
 
   for (const actor of actors) {
     if (actor.kind === "tree") {
@@ -1307,7 +1316,7 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
     const isAdded = addedFiles.has(file.file_path);
     const connRole = roleMap.get(file.file_path);
 
-    let palette = buildingPalette(file, dataMap);
+    let palette = buildingPalette(file, dataMap, dataMapCtx);
     let stroke = isAdded ? "rgba(16, 185, 129, 0.85)" : "rgba(15, 23, 42, 0.65)";
     let hasHighlightStroke = false;
     let alpha = 1.0;

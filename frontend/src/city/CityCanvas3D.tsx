@@ -35,6 +35,7 @@ import {
   buildConnectionRoleMap,
   buildImpactedHopMap,
   canvasCursorClass,
+  computeFileTrafficLoadMap,
   interpolateVehiclePosition,
   isAmbientVehicle,
   isAnalyticalDataMap,
@@ -75,6 +76,7 @@ interface CityCanvas3DProps {
   streetSegments?: StreetSegment[];
   streetRoutes?: StreetRouteRibbon[];
   trees?: CityTree[];
+  exploredFiles?: ReadonlySet<string>;
   onSelectFile: (filePath: string | null) => void;
   onSelectDock?: (dep: ExternalDep, dockX: number) => void;
   onSelectVehicle?: (vehicle: SimVehicleRender) => void;
@@ -246,6 +248,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
   streetSegments,
   streetRoutes = [],
   trees = [],
+  exploredFiles,
   onSelectFile,
   onSelectDock,
   onSelectVehicle,
@@ -268,6 +271,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
     selectedFile,
     selectedDock,
     dockConsumers,
+    exploredFiles,
     blastRadius,
     showTraffic,
     sim,
@@ -284,6 +288,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
     selectedFile,
     selectedDock,
     dockConsumers,
+    exploredFiles,
     blastRadius,
     showTraffic,
     sim,
@@ -509,6 +514,12 @@ const CityCanvas3D = memo(function CityCanvas3D({
           cur.imports,
           cur.blastRadius,
         );
+        const dataMapCtx =
+          cur.dataMap === "traffic"
+            ? { trafficLoadByFile: computeFileTrafficLoadMap(cur.files, cur.imports) }
+            : cur.dataMap === "explored"
+              ? { exploredFiles: cur.exploredFiles }
+              : undefined;
         const analytical = isAnalyticalDataMap(cur.dataMap);
         const color = new THREE.Color();
         const blendCol = new THREE.Color();
@@ -526,6 +537,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
                   impactedHop,
                   connectionRoles,
                   cur.dockConsumers,
+                  dataMapCtx,
                 ),
               );
             } else if (analytical && part.role !== "beacon") {
@@ -538,6 +550,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
                   impactedHop,
                   connectionRoles,
                   cur.dockConsumers,
+                  dataMapCtx,
                 ),
               );
               color.lerp(blendCol, 0.58);
@@ -1396,7 +1409,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
   // Building tint & selection highlight updates (no geometry rebuild)
   useEffect(() => {
     handleRef.current?.updateBuildingColors();
-  }, [blastRadius, dataMap, dockConsumers, imports, selectedDock, selectedFile]);
+  }, [blastRadius, dataMap, dockConsumers, exploredFiles, imports, selectedDock, selectedFile]);
 
   // Live simulation vehicles & fire markers (subscribed directly without App re-renders)
   useEffect(() => {

@@ -1,8 +1,11 @@
 import {
+  Activity,
   Building2,
   ChevronDown,
   CloudRain,
   Code2,
+  Compass,
+  Cpu,
   Flame,
   Layers,
   Sparkles,
@@ -33,6 +36,27 @@ const DATA_MAPS: Array<{
     hint: "Building archetypes & active city life",
     icon: Building2,
     accent: "text-amber-300",
+  },
+  {
+    id: "architecture",
+    label: "Architecture",
+    hint: "Role zoning: entry gates, routers, storage & UI",
+    icon: Cpu,
+    accent: "text-sky-300",
+  },
+  {
+    id: "traffic",
+    label: "Traffic Load",
+    hint: "Import highway volume (fan-in + fan-out)",
+    icon: Activity,
+    accent: "text-emerald-300",
+  },
+  {
+    id: "explored",
+    label: "Explored",
+    hint: "Modules you have inspected vs unvisited fog",
+    icon: Compass,
+    accent: "text-teal-300",
   },
   {
     id: "hotspots",
@@ -71,6 +95,72 @@ const DATA_MAPS: Array<{
   },
 ];
 
+const DATA_MAP_LEGENDS: Partial<Record<DataMapMode, Array<{ swatch: string; label: string }>>> = {
+  architecture: [
+    { swatch: "bg-sky-500", label: "Entry Gate" },
+    { swatch: "bg-amber-500", label: "Core Hub" },
+    { swatch: "bg-indigo-500", label: "Storage" },
+    { swatch: "bg-cyan-500", label: "UI" },
+    { swatch: "bg-green-500", label: "Tests" },
+  ],
+  traffic: [
+    { swatch: "bg-red-500", label: "Bottleneck" },
+    { swatch: "bg-amber-500", label: "Busy" },
+    { swatch: "bg-emerald-500", label: "Moderate" },
+    { swatch: "bg-slate-500", label: "Quiet" },
+  ],
+  explored: [
+    { swatch: "bg-teal-400", label: "Explored" },
+    { swatch: "bg-slate-700", label: "Unvisited" },
+  ],
+  hotspots: [
+    { swatch: "bg-red-500", label: "Critical Heat" },
+    { swatch: "bg-orange-500", label: "Hotspot" },
+    { swatch: "bg-yellow-500", label: "Warm" },
+    { swatch: "bg-slate-400", label: "Calm" },
+  ],
+  pollution: [
+    { swatch: "bg-purple-500", label: "Heavy Smog" },
+    { swatch: "bg-amber-500", label: "Minor Lint" },
+    { swatch: "bg-emerald-500", label: "Clean Air" },
+  ],
+  bus_factor: [
+    { swatch: "bg-rose-600", label: "1 Keeper" },
+    { swatch: "bg-blue-500", label: "2 Authors" },
+    { swatch: "bg-teal-500", label: "3+ Team" },
+  ],
+  languages: [
+    { swatch: "bg-blue-500", label: "Python" },
+    { swatch: "bg-yellow-400", label: "TS" },
+    { swatch: "bg-orange-600", label: "Rust" },
+    { swatch: "bg-cyan-500", label: "Go" },
+  ],
+  format_drift: [
+    { swatch: "bg-fuchsia-600", label: "Format Drift" },
+    { swatch: "bg-sky-600", label: "Formatted" },
+  ],
+};
+
+export function DataMapLegend({ dataMap }: { dataMap: DataMapMode }) {
+  const items = DATA_MAP_LEGENDS[dataMap];
+  if (!items || items.length === 0) return null;
+  const meta = DATA_MAPS.find((m) => m.id === dataMap);
+  return (
+    <div
+      data-testid="datamap-legend"
+      className="sim-panel pointer-events-auto flex max-w-[calc(var(--hud-vw,100vw)-2rem)] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl px-2.5 py-1 text-[10px] text-slate-300"
+    >
+      {meta && <span className="font-semibold text-white">{meta.label}:</span>}
+      {items.map((item) => (
+        <span key={item.label} className="inline-flex items-center gap-1 whitespace-nowrap">
+          <span className={`inline-block h-2 w-2 rounded-xs ${item.swatch}`} />
+          <span>{item.label}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export function DataMapBar({
   dataMap,
   onChangeDataMap,
@@ -79,12 +169,12 @@ export function DataMapBar({
   onClosePopover,
 }: DataMapBarProps) {
   const [isWide, setIsWide] = useState(() =>
-    typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 1240px)").matches : true,
   );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mq = window.matchMedia("(min-width: 1024px)");
+    const mq = window.matchMedia("(min-width: 1240px)");
     const onChange = (e: MediaQueryListEvent) => setIsWide(e.matches);
     setIsWide(mq.matches);
     mq.addEventListener("change", onChange);
@@ -118,7 +208,7 @@ export function DataMapBar({
         </button>
 
         {isPopoverOpen && (
-          <div className="sim-popover sim-scrollbar absolute top-full left-1/2 z-40 mt-2 grid max-h-[calc(var(--hud-vh,100vh)-5rem)] w-[min(18rem,calc(var(--hud-vw,100vw)-1.5rem))] -translate-x-1/2 grid-cols-2 gap-1.5 overflow-y-auto rounded-2xl p-2 text-xs">
+          <div className="sim-popover sim-scrollbar absolute top-full left-1/2 z-40 mt-2 grid max-h-[calc(var(--hud-vh,100vh)-5rem)] w-[min(19rem,calc(var(--hud-vw,100vw)-1.5rem))] -translate-x-1/2 grid-cols-2 gap-1.5 overflow-y-auto rounded-2xl p-2 text-xs">
             {DATA_MAPS.map((item) => {
               const Icon = item.icon;
               const active = dataMap === item.id;

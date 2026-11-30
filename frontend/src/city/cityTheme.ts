@@ -119,12 +119,78 @@ function buildingPaletteForVariant(archetype: BuildingArchetype, variantIdx: num
   return variants[((variantIdx % variants.length) + variants.length) % variants.length];
 }
 
-export function buildingPalette(file: FileMetric, dataMap: DataMapMode): ShadePalette {
+export interface DataMapContext {
+  exploredFiles?: ReadonlySet<string>;
+  trafficLoadByFile?: ReadonlyMap<string, number>;
+}
+
+const ARCHITECTURE_ZONE_PALETTES: Record<ZoneType, ShadePalette> = {
+  harbor_gates: { roof: "#7dd3fc", left: "#0284c7", right: "#075985", accent: "#e0f2fe" },
+  downtown_core: { roof: "#fde047", left: "#d97706", right: "#92400e", accent: "#fef9c3" },
+  vaults_reservoir: { roof: "#a5b4fc", left: "#4f46e5", right: "#312e81", accent: "#e0e7ff" },
+  industrial_quarter: { roof: "#fdba74", left: "#ea580c", right: "#9a3412", accent: "#ffedd5" },
+  gallery_storefront: { roof: "#67e8f9", left: "#0891b2", right: "#155e75", accent: "#cffafe" },
+  civic_utilities: { roof: "#cbd5e1", left: "#64748b", right: "#334155", accent: "#f1f5f9" },
+  greenbelt_parks: { roof: "#86efac", left: "#16a34a", right: "#14532d", accent: "#dcfce7" },
+  supply_docks: { roof: "#fbbf24", left: "#b45309", right: "#78350f", accent: "#fef3c7" },
+};
+
+export function computeFileTrafficLoadMap(
+  files: readonly FileMetric[],
+  imports: readonly FileImport[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const imp of imports) {
+    counts.set(imp.source_file, (counts.get(imp.source_file) ?? 0) + 1);
+    counts.set(imp.target_file, (counts.get(imp.target_file) ?? 0) + 1);
+  }
+  let maxDegree = 1;
+  for (const f of files) {
+    const fallbackIn = Number(f.condition_flags?.fan_in ?? 0);
+    const deg = Math.max(counts.get(f.file_path) ?? 0, fallbackIn);
+    if (deg > maxDegree) maxDegree = deg;
+  }
+  const normalized = new Map<string, number>();
+  for (const f of files) {
+    const fallbackIn = Number(f.condition_flags?.fan_in ?? 0);
+    const deg = Math.max(counts.get(f.file_path) ?? 0, fallbackIn);
+    normalized.set(f.file_path, Math.min(1, deg / maxDegree));
+  }
+  return normalized;
+}
+
+export function buildingPalette(
+  file: FileMetric,
+  dataMap: DataMapMode,
+  ctx?: DataMapContext,
+): ShadePalette {
   if (dataMap === "living") {
     return buildingPaletteForVariant(
       file.building_archetype,
       buildingVariantIndex(file.file_path, 3),
     );
+  }
+  if (dataMap === "architecture") {
+    return ARCHITECTURE_ZONE_PALETTES[file.zone_type] ?? ARCHITECTURE_ZONE_PALETTES.civic_utilities;
+  }
+  if (dataMap === "explored") {
+    const visited = ctx?.exploredFiles?.has(file.file_path) ?? false;
+    return visited
+      ? { roof: "#5eead4", left: "#14b8a6", right: "#0f766e", accent: "#ccfbf1" }
+      : { roof: "#64748b", left: "#334155", right: "#1e293b", accent: "#94a3b8" };
+  }
+  if (dataMap === "traffic") {
+    const load = ctx?.trafficLoadByFile?.get(file.file_path) ?? 0;
+    if (load >= 0.7) {
+      return { roof: "#fca5a5", left: "#ef4444", right: "#991b1b", accent: "#fef2f2" };
+    }
+    if (load >= 0.4) {
+      return { roof: "#fde047", left: "#f59e0b", right: "#b45309", accent: "#fef9c3" };
+    }
+    if (load >= 0.15) {
+      return { roof: "#6ee7b7", left: "#10b981", right: "#065f46", accent: "#d1fae5" };
+    }
+    return { roof: "#94a3b8", left: "#64748b", right: "#334155", accent: "#cbd5e1" };
   }
   if (dataMap === "languages") {
     return LANGUAGE_PALETTES[file.language] ?? LANGUAGE_PALETTES.other;

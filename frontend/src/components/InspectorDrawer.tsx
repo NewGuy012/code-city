@@ -63,6 +63,7 @@ interface InspectorDrawerProps {
   onSelectFile: (filePath: string) => void;
   onTraceFlow?: (filePath: string) => void;
   onCutPower?: (filePath: string) => void;
+  onInspectCoupling?: () => void;
   outageActive?: boolean;
   jumpLineRequest?: { filePath: string; line: number; seq: number } | null;
   onClose: () => void;
@@ -116,6 +117,7 @@ export function InspectorDrawer({
   onSelectFile,
   onTraceFlow,
   onCutPower,
+  onInspectCoupling,
   outageActive = false,
   jumpLineRequest = null,
   onClose,
@@ -326,7 +328,10 @@ export function InspectorDrawer({
             key={t.id}
             type="button"
             data-testid={`inspector-tab-${t.id}`}
-            onClick={() => setActiveTab(t.id)}
+            onClick={() => {
+              setActiveTab(t.id);
+              if (t.id === "coupling") onInspectCoupling?.();
+            }}
             className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1 font-medium transition ${
               activeTab === t.id
                 ? "bg-white/[0.11] text-white"
@@ -416,7 +421,10 @@ export function InspectorDrawer({
                   onRequestSourceCode(file.file_path, false);
                 }
               }}
-              onOpenCouplingTab={() => setActiveTab("coupling")}
+              onOpenCouplingTab={() => {
+                setActiveTab("coupling");
+                onInspectCoupling?.();
+              }}
             />
 
             <div className="grid grid-cols-3 gap-1.5">

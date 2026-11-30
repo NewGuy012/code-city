@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { buildCityChirpItems } from "../components/CityChirper";
 import type { CityDataClient, CitySnapshotBundle } from "../data/cityDataClient";
 import type { BuildingArchetype, District, FileMetric, ZoneType } from "../types/city";
+import {
+  emptyExplorationProgress,
+  incrementCouplingInspect,
+  incrementTimeScrub,
+  incrementTraceFlow,
+  markVisitedDock,
+  markVisitedFile,
+} from "./explorationStore";
+import { evaluateExplorerQuests } from "./explorerQuests";
 import { evaluateAdvisorMissions } from "./missions";
 import {
   buildRoadGraph,
@@ -444,5 +454,41 @@ describe("CodeCity simulation & Mayor sandbox", () => {
 
     engine.clearDisaster();
     expect(engine.getSnapshot().blackoutFiles.size).toBe(0);
+  });
+
+  test("Phase 3 exploration progress, explorer quests, and city chirper bulletins", () => {
+    const bundle = makeTestBundle();
+    bundle.deps = [
+      {
+        snapshot_idx: 0,
+        ecosystem: "pypi",
+        package_name: "fastapi",
+        version: "0.115.0",
+        is_direct: true,
+      },
+    ];
+    let progress = emptyExplorationProgress();
+    const initialQuests = evaluateExplorerQuests(bundle, progress);
+    expect(initialQuests.length).toBe(6);
+    expect(initialQuests.some((q) => !q.completed)).toBe(true);
+
+    progress = markVisitedFile(progress, "api/routes.py");
+    progress = markVisitedFile(progress, "api/routes.py");
+    expect(progress.visitedFiles).toEqual(["api/routes.py"]);
+    progress = markVisitedFile(progress, "core/hub.py");
+    progress = markVisitedDock(progress, "fastapi");
+    progress = incrementTraceFlow(progress);
+    progress = incrementCouplingInspect(progress);
+    progress = incrementTimeScrub(progress);
+
+    const finishedQuests = evaluateExplorerQuests(bundle, progress);
+    expect(finishedQuests.every((q) => q.completed)).toBe(true);
+
+    const chirps = buildCityChirpItems(bundle, progress.visitedFiles.length);
+    expect(chirps.length).toBeGreaterThanOrEqual(4);
+    expect(chirps.some((c) => c.text.includes("fastapi"))).toBe(true);
+    expect(
+      chirps.some((c) => c.id === "explored" && c.text.includes(`2 of ${bundle.files.length}`)),
+    ).toBe(true);
   });
 });

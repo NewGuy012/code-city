@@ -21,7 +21,15 @@ export type BuildingArchetype =
   | "park_stadium";
 
 export type DataMapMode =
-  "living" | "hotspots" | "pollution" | "bus_factor" | "languages" | "format_drift";
+  | "living"
+  | "architecture"
+  | "traffic"
+  | "explored"
+  | "hotspots"
+  | "pollution"
+  | "bus_factor"
+  | "languages"
+  | "format_drift";
 
 export interface SymbolSummary {
   name: string;

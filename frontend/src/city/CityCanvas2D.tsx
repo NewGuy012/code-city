@@ -60,6 +60,7 @@ interface CityCanvas2DProps {
   streetSegments?: StreetSegment[];
   streetRoutes?: StreetRouteRibbon[];
   trees?: CityTree[];
+  exploredFiles?: ReadonlySet<string>;
   activeTool?: string;
   onSelectFile: (filePath: string | null) => void;
   onSelectDock?: (dep: ExternalDep, dockX: number) => void;
@@ -88,6 +89,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
   streetSegments,
   streetRoutes = [],
   trees = [],
+  exploredFiles,
   activeTool = "inspect",
   onSelectFile,
   onSelectDock,
@@ -172,6 +174,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     streetSegments,
     streetRoutes,
     trees,
+    exploredFiles,
     hoveredFile: null as string | null,
   });
   propsRef.current = {
@@ -195,6 +198,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     streetSegments,
     streetRoutes,
     trees,
+    exploredFiles,
     hoveredFile: hoveredHit?.file.file_path ?? null,
   };
 
@@ -299,6 +303,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
             cur.streetSegments,
             cur.streetRoutes,
             cur.trees,
+            cur.dataMap === "explored" ? cur.exploredFiles : undefined,
           ];
           const prevDeps = staticDepsRef.current;
           const staticDirty = !prevDeps || nextStaticDeps.some((val, idx) => val !== prevDeps[idx]);
@@ -334,6 +339,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
                 streetSegments: cur.streetSegments,
                 streetRoutes: cur.streetRoutes,
                 trees: cur.trees,
+                exploredFiles: cur.exploredFiles,
                 dockHitsOut: dockHits,
               });
               sCtx.restore();
