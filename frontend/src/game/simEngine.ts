@@ -136,6 +136,9 @@ export class CitySimulationEngine {
   private floatingPopups: FloatingStatPopup[] = [];
   private nextId = 1;
   private lastAdvanceMs = 0;
+  private outageWaveQueue: Array<{ hop: number; files: string[] }> = [];
+  private outageWaveTicks = 0;
+  private outageFilePos = new Map<string, { x: number; z: number }>();
 
   private hudVersion = 0;
   private renderListeners = new Set<() => void>();
@@ -414,6 +417,8 @@ export class CitySimulationEngine {
       type,
       x: waypoints[0].x,
       z: waypoints[0].z,
+      prevX: waypoints[0].x,
+      prevZ: waypoints[0].z,
       heading: 0,
       waypoints,
       wpIdx: 1,
@@ -422,6 +427,257 @@ export class CitySimulationEngine {
       targetFile: targetFile.file_path,
     });
     this.emitRender();
+  }
+
+  dispatchTraceFlow(
+    startFile: string,
+    bundle: CitySnapshotBundle,
+  ): { vehicleId: string; label: string; routeFiles: string[] } | null {
+    this.ensureGraph(bundle);
+    if (!this.graph) return null;
+
+    const byPath = new Map(bundle.files.map((f) => [f.file_path, f]));
+    const outAdj = new Map<string, string[]>();
+    const inAdj = new Map<string, string[]>();
+    for (const imp of bundle.imports) {
+      if (imp.source_file === imp.target_file) continue;
+      if (!outAdj.has(imp.source_file)) outAdj.set(imp.source_file, []);
+      if (!inAdj.has(imp.target_file)) inAdj.set(imp.target_file, []);
+      outAdj.get(imp.source_file)!.push(imp.target_file);
+      inAdj.get(imp.target_file)!.push(imp.source_file);
+    }
+
+    const scoreFile = (fp: string): number => {
+      const f = byPath.get(fp);
+      if (!f) return 0;
+      const fanIn = Number(f.condition_flags?.fan_in ?? 0);
+      return fanIn * 10 + Math.min(300, f.sloc);
+    };
+
+    const routeFiles: string[] = [startFile];
+    const visited = new Set<string>([startFile]);
+    let cur = startFile;
+    for (let hop = 0; hop < 4; hop++) {
+      const candidates = (outAdj.get(cur) ?? []).filter((t) => !visited.has(t) && byPath.has(t));
+      if (candidates.length === 0) break;
+      candidates.sort((a, b) => scoreFile(b) - scoreFile(a));
+      const next = candidates[0];
+      routeFiles.push(next);
+      visited.add(next);
+      cur = next;
+    }
+
+    // If leaf file has no outgoing edges, prepend up to 2 upstream callers so trace shows a full flow
+    if (routeFiles.length < 2) {
+      let back = startFile;
+      for (let hop = 0; hop < 3; hop++) {
+        const callers = (inAdj.get(back) ?? []).filter((s) => !visited.has(s) && byPath.has(s));
+        if (callers.length === 0) break;
+        callers.sort((a, b) => scoreFile(b) - scoreFile(a));
+        const prev = callers[0];
+        routeFiles.unshift(prev);
+        visited.add(prev);
+        back = prev;
+      }
+    }
+
+    if (routeFiles.length < 2) {
+      const fallback = bundle.files.find((f) => f.file_path !== startFile);
+      if (!fallback) return null;
+      routeFiles.push(fallback.file_path);
+    }
+
+    const waypoints: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i < routeFiles.length - 1; i++) {
+      const na = this.graph.fileToNode.get(routeFiles[i]);
+      const nb = this.graph.fileToNode.get(routeFiles[i + 1]);
+      if (!na || !nb) continue;
+      const seg = findStreetPath(this.graph, na, nb);
+      for (const wp of seg.waypoints) {
+        const last = waypoints[waypoints.length - 1];
+        if (!last || Math.hypot(last.x - wp.x, last.z - wp.z) > 0.05) {
+          waypoints.push(wp);
+        }
+      }
+    }
+    if (waypoints.length < 2) return null;
+
+    // Loop back cleanly along road graph
+    const nEnd = this.graph.fileToNode.get(routeFiles[routeFiles.length - 1]);
+    const nStart = this.graph.fileToNode.get(routeFiles[0]);
+    if (nEnd && nStart) {
+      const back = findStreetPath(this.graph, nEnd, nStart);
+      for (const wp of back.waypoints.slice(1)) {
+        waypoints.push(wp);
+      }
+    }
+
+    const firstFile = byPath.get(routeFiles[0]);
+    const endpoints = firstFile?.role_signals?.description?.endpoints;
+    const epLabel = Array.isArray(endpoints) && endpoints.length > 0 ? String(endpoints[0]) : null;
+    const shortChain = routeFiles.map((f) => f.split("/").pop() ?? f).join(" → ");
+    const label = epLabel ? `${epLabel} · ${shortChain}` : shortChain;
+
+    this.vehicles = this.vehicles.filter((v) => !v.isExpress);
+    const id = `trace-${this.nextId++}`;
+    this.vehicles.push({
+      id,
+      type: "request_car",
+      x: waypoints[0].x,
+      z: waypoints[0].z,
+      prevX: waypoints[0].x,
+      prevZ: waypoints[0].z,
+      heading: 0,
+      waypoints,
+      wpIdx: 1,
+      speed: 1.75,
+      loop: true,
+      label,
+      sourceFile: routeFiles[0],
+      targetFile: routeFiles[routeFiles.length - 1],
+      routeFiles,
+      isExpress: true,
+    });
+    this.emitRender();
+    return { vehicleId: id, label, routeFiles };
+  }
+
+  dispatchDockCargo(
+    depName: string,
+    dockX: number,
+    consumers: readonly FileMetric[],
+    bundle: CitySnapshotBundle,
+  ): void {
+    this.ensureGraph(bundle);
+    if (!this.graph || consumers.length === 0) return;
+
+    let startId = this.graph.harborNodeIds[0] ?? this.graph.nodes[0]?.id;
+    let bestDist = Infinity;
+    for (const hid of this.graph.harborNodeIds) {
+      const node = this.graph.nodeById.get(hid);
+      if (!node) continue;
+      const d = Math.abs(node.x - (dockX + 5));
+      if (d < bestDist) {
+        bestDist = d;
+        startId = hid;
+      }
+    }
+    if (!startId) return;
+
+    for (const targetFile of consumers.slice(0, 4)) {
+      const goalId = this.graph.fileToNode.get(targetFile.file_path);
+      if (!goalId) continue;
+      const path = findStreetPath(this.graph, startId, goalId);
+      const waypoints = [
+        ...path.waypoints,
+        {
+          x: targetFile.layout_x + targetFile.layout_w * 0.5,
+          z: targetFile.layout_z + targetFile.layout_d * 0.5,
+        },
+      ];
+      if (waypoints.length < 2) continue;
+      this.vehicles.push({
+        id: `cargo-${this.nextId++}`,
+        type: "crew",
+        x: waypoints[0].x,
+        z: waypoints[0].z,
+        prevX: waypoints[0].x,
+        prevZ: waypoints[0].z,
+        heading: 0,
+        waypoints,
+        wpIdx: 1,
+        speed: 2.2,
+        loop: false,
+        label: `Cargo from ${depName} → ${targetFile.file_path.split("/").pop()}`,
+        targetFile: targetFile.file_path,
+      });
+    }
+    this.spawnFloatingPopup(dockX + 5, 102, `⚓ ${depName} deliveries`, "#fbbf24");
+  }
+
+  hasActiveOutageWave(): boolean {
+    return this.outageWaveQueue.length > 0;
+  }
+
+  triggerPowerOutageWave(
+    sourceFile: string,
+    impactedNodes: ReadonlyArray<{ file_path: string; hop_distance: number }>,
+    greenbeltProtected: ReadonlySet<string>,
+    bundle: CitySnapshotBundle,
+  ): void {
+    const posMap = new Map<string, { x: number; z: number }>();
+    for (const f of bundle.files) {
+      posMap.set(f.file_path, {
+        x: f.layout_x + f.layout_w * 0.5,
+        z: f.layout_z + f.layout_d * 0.5,
+      });
+    }
+    this.outageFilePos = posMap;
+    this.blackoutFiles = new Set<string>([sourceFile]);
+    this.rebuildCombinedBlackouts();
+
+    const byHop = new Map<number, string[]>();
+    for (const node of impactedNodes) {
+      if (greenbeltProtected.has(node.file_path)) continue;
+      const list = byHop.get(node.hop_distance) ?? [];
+      list.push(node.file_path);
+      byHop.set(node.hop_distance, list);
+    }
+    this.outageWaveQueue = [...byHop.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([hop, files]) => ({ hop, files }));
+    this.outageWaveTicks = 0;
+
+    const totalExpected = 1 + this.outageWaveQueue.reduce((acc, w) => acc + w.files.length, 0);
+    this.activeDisaster = {
+      kind: "power_outage",
+      title: "Cascading Power Outage",
+      detail: `Tracing failure ripple from ${sourceFile} (${totalExpected} modules impacted).`,
+      targetLabel: sourceFile,
+      startedTick: this.tickCount,
+      resolved: false,
+    };
+    const srcPos = posMap.get(sourceFile);
+    if (srcPos) {
+      this.spawnFloatingPopup(srcPos.x, srcPos.z, "⚡ Origin", "#f43f5e", false);
+    }
+    this.hudVersion += 1;
+    this.emitRender();
+  }
+
+  private advanceOutageWave(): void {
+    if (this.outageWaveQueue.length === 0) return;
+    this.outageWaveTicks += 1;
+    if (this.outageWaveTicks % 3 !== 0) return;
+    const wave = this.outageWaveQueue.shift();
+    if (!wave) return;
+    const next = new Set(this.blackoutFiles);
+    for (const fp of wave.files) {
+      next.add(fp);
+    }
+    this.blackoutFiles = next;
+    this.rebuildCombinedBlackouts();
+    const firstPos = this.outageFilePos.get(wave.files[0]);
+    if (firstPos) {
+      this.spawnFloatingPopup(
+        firstPos.x,
+        firstPos.z,
+        `⚡ Hop ${wave.hop} (${wave.files.length})`,
+        "#fb7185",
+        false,
+      );
+    }
+    if (this.activeDisaster?.kind === "power_outage") {
+      this.activeDisaster = {
+        ...this.activeDisaster,
+        detail: `${this.blackoutFiles.size} modules blacked out from ${this.activeDisaster.targetLabel}.`,
+      };
+    }
+    this.hudVersion += 1;
+  }
+
+  getVehicleById(id: string): SimVehicleRender | null {
+    return this.vehicles.find((v) => v.id === id) ?? null;
   }
 
   triggerPowerOutage(
@@ -521,6 +777,8 @@ export class CitySimulationEngine {
     const hadFire = this.fireFiles.size > 0;
     const hadBlackout = this.blackoutFiles.size > 0;
     const hadDisaster = this.activeDisaster !== null;
+    this.outageWaveQueue = [];
+    this.outageWaveTicks = 0;
     if (hadFire) {
       this.fireFiles = new Set();
     }
@@ -614,6 +872,12 @@ export class CitySimulationEngine {
   /** Advance ambient traffic without building a full snapshot or bumping HUD state. */
   stepAmbient(bundle: CitySnapshotBundle): void {
     this.ensureGraph(bundle);
+    if (this.floatingPopups.length > 0) {
+      this.floatingPopups = this.floatingPopups
+        .map((p) => ({ ...p, progress: p.progress + 0.055 }))
+        .filter((p) => p.progress < 1);
+    }
+    this.advanceOutageWave();
     this.advanceVehicles();
     this.emitRender();
   }
@@ -624,6 +888,7 @@ export class CitySimulationEngine {
     if (this.speed > 0) {
       this.tickCount += 1;
       this.sprintTicks += 1;
+      this.advanceOutageWave();
 
       // Advance floating popups
       this.floatingPopups = this.floatingPopups

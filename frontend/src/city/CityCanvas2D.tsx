@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 
+import type { StreetRouteRibbon } from "../game/roadGraph";
 import type { CitySimulationEngine } from "../game/simEngine";
 import type {
   BlastRadiusResult,
@@ -24,14 +25,17 @@ import {
   resolveCursorIntent,
   useModifierKeysHeld,
 } from "./cameraStore";
-import { canvasCursorClass } from "./cityTheme";
+import { canvasCursorClass, interpolateVehiclePosition, isAmbientVehicle } from "./cityTheme";
 import {
   type GhostLot,
   type HitBuilding,
+  type HitDock,
+  type SimVehicleRender,
   cameraFromTarget,
   renderDynamicCityOverlay,
   renderStaticCityLayer,
   screenToWorldGround,
+  worldToScreen,
 } from "./isoRenderer2D";
 import type { CityTree, StreetSegment } from "./streetGrid";
 
@@ -43,6 +47,8 @@ interface CityCanvas2DProps {
   deps: ExternalDep[];
   dataMap: DataMapMode;
   selectedFile: string | null;
+  selectedDock?: ExternalDep | null;
+  dockConsumers?: ReadonlySet<string>;
   blastRadius: BlastRadiusResult | null;
   addedFiles: Set<string>;
   removedLots: GhostLot[];
@@ -52,9 +58,12 @@ interface CityCanvas2DProps {
   plazas?: Array<{ x: number; z: number; w: number; d: number; kind: string }>;
   streetLines?: { xLines: number[]; zLines: number[] };
   streetSegments?: StreetSegment[];
+  streetRoutes?: StreetRouteRibbon[];
   trees?: CityTree[];
   activeTool?: string;
   onSelectFile: (filePath: string | null) => void;
+  onSelectDock?: (dep: ExternalDep, dockX: number) => void;
+  onSelectVehicle?: (vehicle: SimVehicleRender) => void;
   onToolAction?: (file: FileMetric) => void;
 }
 
@@ -66,6 +75,8 @@ export const CityCanvas2D = memo(function CityCanvas2D({
   deps,
   dataMap,
   selectedFile,
+  selectedDock = null,
+  dockConsumers,
   blastRadius,
   addedFiles,
   removedLots,
@@ -75,9 +86,12 @@ export const CityCanvas2D = memo(function CityCanvas2D({
   plazas = [],
   streetLines,
   streetSegments,
+  streetRoutes = [],
   trees = [],
   activeTool = "inspect",
   onSelectFile,
+  onSelectDock,
+  onSelectVehicle,
   onToolAction,
 }: CityCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -85,6 +99,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
   const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const staticDepsRef = useRef<unknown[] | null>(null);
   const hitsRef = useRef<HitBuilding[]>([]);
+  const dockHitsRef = useRef<HitDock[]>([]);
   const hasAutoFitRef = useRef(false);
   const requestRenderRef = useRef<() => void>(() => {});
   const mods = useModifierKeysHeld();
@@ -144,6 +159,8 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     deps,
     dataMap,
     selectedFile,
+    selectedDock,
+    dockConsumers,
     blastRadius,
     addedFiles,
     removedLots,
@@ -153,6 +170,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     plazas,
     streetLines,
     streetSegments,
+    streetRoutes,
     trees,
     hoveredFile: null as string | null,
   });
@@ -164,6 +182,8 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     deps,
     dataMap,
     selectedFile,
+    selectedDock,
+    dockConsumers,
     blastRadius,
     addedFiles,
     removedLots,
@@ -173,6 +193,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     plazas,
     streetLines,
     streetSegments,
+    streetRoutes,
     trees,
     hoveredFile: hoveredHit?.file.file_path ?? null,
   };
@@ -261,10 +282,13 @@ export const CityCanvas2D = memo(function CityCanvas2D({
             latestCam.timeOfDay,
             cur.districts,
             cur.files,
+            cur.imports,
             cur.cochanges,
             cur.deps,
             cur.dataMap,
             cur.selectedFile,
+            cur.selectedDock,
+            cur.dockConsumers,
             cur.hoveredFile,
             cur.blastRadius,
             cur.addedFiles,
@@ -273,6 +297,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
             cur.plazas,
             cur.streetLines,
             cur.streetSegments,
+            cur.streetRoutes,
             cur.trees,
           ];
           const prevDeps = staticDepsRef.current;
@@ -281,6 +306,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
           if (staticDirty) {
             const sCtx = staticCanvas.getContext("2d");
             if (sCtx) {
+              const dockHits: HitDock[] = [];
               sCtx.save();
               sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
               hitsRef.current = renderStaticCityLayer({
@@ -291,10 +317,13 @@ export const CityCanvas2D = memo(function CityCanvas2D({
                 timeOfDay: latestCam.timeOfDay,
                 districts: cur.districts,
                 files: cur.files,
+                imports: cur.imports,
                 cochanges: cur.cochanges,
                 deps: cur.deps,
                 dataMap: cur.dataMap,
                 selectedFile: cur.selectedFile,
+                selectedDock: cur.selectedDock,
+                dockConsumers: cur.dockConsumers,
                 hoveredFile: cur.hoveredFile,
                 blastRadius: cur.blastRadius,
                 addedFiles: cur.addedFiles,
@@ -303,9 +332,12 @@ export const CityCanvas2D = memo(function CityCanvas2D({
                 plazas: cur.plazas,
                 streetLines: cur.streetLines,
                 streetSegments: cur.streetSegments,
+                streetRoutes: cur.streetRoutes,
                 trees: cur.trees,
+                dockHitsOut: dockHits,
               });
               sCtx.restore();
+              dockHitsRef.current = dockHits;
               staticDepsRef.current = nextStaticDeps;
             }
           }
@@ -393,14 +425,17 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     dataMap,
     deps,
     districts,
+    dockConsumers,
     files,
     hoveredHit?.file.file_path,
     imports,
     plazas,
     removedLots,
+    selectedDock,
     selectedFile,
     showTraffic,
     streetLines,
+    streetRoutes,
     streetSegments,
     trees,
   ]);
@@ -475,6 +510,61 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     }
     return null;
   }, []);
+
+  const findDockAt = useCallback((clientX: number, clientY: number): HitDock | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const docks = dockHitsRef.current;
+    for (let i = docks.length - 1; i >= 0; i--) {
+      const d = docks[i];
+      if (x >= d.minX && x <= d.maxX && y >= d.minY && y <= d.maxY) {
+        return d;
+      }
+    }
+    return null;
+  }, []);
+
+  const findVehicleAt = useCallback(
+    (clientX: number, clientY: number): SimVehicleRender | null => {
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const st = cameraStore.getState();
+      const cam2d = cameraFromTarget(st.targetX, st.targetZ, st.zoom, st.yaw, st.pitch);
+      const frame = sim.getRenderFrame();
+      const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const alpha =
+        frame.lastAdvanceMs > 0
+          ? Math.min(1, Math.max(0, (nowMs - frame.lastAdvanceMs) / frame.stepIntervalMs))
+          : 1;
+      let best: SimVehicleRender | null = null;
+      let bestDist = 14;
+      for (const v of frame.vehicles) {
+        if (!propsRef.current.showTraffic && isAmbientVehicle(v.type) && !v.isExpress) continue;
+        const pos = interpolateVehiclePosition(v, alpha);
+        const scr = worldToScreen(
+          pos.x,
+          pos.z,
+          v.type === "cargo_ship" ? 0.1 : 0.42,
+          rect.width,
+          rect.height,
+          cam2d,
+        );
+        const d = Math.hypot(scr.x - x, scr.y - y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = v;
+        }
+      }
+      return best;
+    },
+    [sim],
+  );
 
   function handlePointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
     if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
@@ -633,11 +723,27 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     finishDrag(e);
     if (!wasMoved && e.button === 0 && wasMode === "idle") {
       const hit = findHitAt(e.clientX, e.clientY);
-      if (hit && activeTool !== "inspect" && onToolAction) {
-        onToolAction(hit.file);
-      } else {
-        onSelectFile(hit ? hit.file.file_path : null);
+      if (hit) {
+        if (activeTool !== "inspect" && onToolAction) {
+          onToolAction(hit.file);
+        } else {
+          onSelectFile(hit.file.file_path);
+        }
+        return;
       }
+      if (activeTool === "inspect") {
+        const veh = onSelectVehicle ? findVehicleAt(e.clientX, e.clientY) : null;
+        if (veh) {
+          onSelectVehicle?.(veh);
+          return;
+        }
+        const dock = onSelectDock ? findDockAt(e.clientX, e.clientY) : null;
+        if (dock) {
+          onSelectDock?.(dock.dep, dock.dockX);
+          return;
+        }
+      }
+      onSelectFile(null);
     }
   }
 

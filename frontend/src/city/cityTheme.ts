@@ -3,6 +3,8 @@ import type {
   BuildingArchetype,
   CochangePair,
   DataMapMode,
+  ExternalDep,
+  FileImport,
   FileMetric,
   ZoneType,
 } from "../types/city";
@@ -233,6 +235,55 @@ export function buildImpactedHopMap(blastRadius: BlastRadiusResult | null): Map<
     }
   }
   return map;
+}
+
+export type ConnectionRole = "selected" | "caller" | "dependency" | "transitive";
+
+export function buildConnectionRoleMap(
+  selectedFile: string | null,
+  imports: readonly FileImport[],
+  blastRadius: BlastRadiusResult | null,
+): Map<string, ConnectionRole> {
+  const map = new Map<string, ConnectionRole>();
+  if (!selectedFile) return map;
+  map.set(selectedFile, "selected");
+  for (const imp of imports) {
+    if (imp.target_file === selectedFile && imp.source_file !== selectedFile) {
+      map.set(imp.source_file, "caller");
+    } else if (imp.source_file === selectedFile && imp.target_file !== selectedFile) {
+      if (!map.has(imp.target_file)) {
+        map.set(imp.target_file, "dependency");
+      }
+    }
+  }
+  if (blastRadius) {
+    for (const node of blastRadius.impacted_files) {
+      if (!map.has(node.file_path)) {
+        map.set(node.file_path, node.hop_distance <= 1 ? "caller" : "transitive");
+      }
+    }
+  }
+  return map;
+}
+
+export function buildDockConsumerSet(
+  selectedDock: ExternalDep | null,
+  files: readonly FileMetric[],
+): Set<string> {
+  const out = new Set<string>();
+  if (!selectedDock) return out;
+  const target = selectedDock.package_name.toLowerCase().replace(/-/g, "_");
+  for (const f of files) {
+    const desc = f.role_signals?.description;
+    const pkgs = desc?.external_packages;
+    if (
+      Array.isArray(pkgs) &&
+      pkgs.some((p) => String(p).toLowerCase().replace(/-/g, "_") === target)
+    ) {
+      out.add(f.file_path);
+    }
+  }
+  return out;
 }
 
 export function selectFaultLines(

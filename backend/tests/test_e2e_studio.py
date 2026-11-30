@@ -24,8 +24,11 @@ def _assert_no_hud_overlap(page: Page) -> None:
         '[data-testid="datamap-bar"], [data-testid="datamap-dropdown-btn"]',
         '[data-testid="economy-bar"]',
         '[data-testid="mode-utilities-bar"]',
+        '[data-testid="journey-breadcrumbs"]',
         '[data-testid="mayor-toolbar"]',
         '[data-testid="inspector-drawer"]',
+        '[data-testid="supply-dock-card"]',
+        '[data-testid="commuter-trip-card"]',
         '[data-testid="onboarding-tour"]',
         '[data-testid="time-scrubber"]',
         '[data-testid="camera-controls-hud"]',
@@ -437,6 +440,43 @@ def test_live_studio_e2e_2d_datamaps_tour_notes_3d_timescrub_and_quack(tmp_path:
 
                 page.click('[data-testid="toggle-2d-3d"]')
                 page.wait_for_selector('[data-testid="city-canvas-2d"]', timeout=10000)
+
+                # Phase 2: Trace Flow shuttle + hop-by-hop Power Outage wave + Journey Breadcrumbs
+                page.click('[data-testid="city-search-btn"]')
+                page.wait_for_selector('[data-testid="city-search-modal"]', timeout=5000)
+                page.fill('[data-testid="city-search-input"]', "routes.py")
+                page.wait_for_selector('[data-testid="search-result-0"]', timeout=5000)
+                page.keyboard.press("Enter")
+                page.wait_for_selector('[data-testid="inspector-drawer"]', timeout=5000)
+                page.wait_for_selector('[data-testid="journey-breadcrumbs"]', timeout=5000)
+
+                page.click('[data-testid="trace-flow-btn"]')
+                page.wait_for_selector('[data-testid="commuter-trip-card"]', timeout=5000)
+                _assert_no_hud_overlap(page)
+
+                page.click('[data-testid="cut-power-btn"]')
+                page.wait_for_selector('[data-testid="active-disaster-banner"]', timeout=5000)
+                page.click('[data-testid="restore-power-btn"]')
+                expect(page.locator('[data-testid="active-disaster-banner"]')).to_have_count(0)
+
+                page.click('[data-testid="journey-back-btn"]')
+                page.wait_for_timeout(200)
+                _assert_no_hud_overlap(page)
+                page.click(
+                    '[data-testid="commuter-trip-card"] button[title="Close vehicle trip card"]'
+                )
+                page.click('[data-testid="inspector-drawer"] button[title="Close inspector"]')
+
+                # Spotlight package query opens Harbor Supply Dock card cleanly
+                page.click('[data-testid="city-search-btn"]')
+                page.wait_for_selector('[data-testid="city-search-modal"]', timeout=5000)
+                page.fill('[data-testid="city-search-input"]', "fastapi")
+                page.wait_for_selector('[data-testid="search-result-0"]', timeout=5000)
+                page.keyboard.press("Enter")
+                page.wait_for_selector('[data-testid="supply-dock-card"]', timeout=5000)
+                _assert_no_hud_overlap(page)
+                page.click('[data-testid="supply-dock-card"] button[title="Close supply dock"]')
+                expect(page.locator('[data-testid="supply-dock-card"]')).to_have_count(0)
 
                 # Open Health Report via clickable Grade badge
                 page.click('[data-testid="city-grade-badge"]')

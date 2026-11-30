@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
+import type { StreetRouteRibbon } from "../game/roadGraph";
 import type { CitySimulationEngine } from "../game/simEngine";
 import type {
   BlastRadiusResult,
@@ -9,6 +10,7 @@ import type {
   DataMapMode,
   District,
   ExternalDep,
+  FileImport,
   FileMetric,
   ZoneType,
 } from "../types/city";
@@ -30,6 +32,7 @@ import {
 } from "./cameraStore";
 import {
   ZONE_PALETTES,
+  buildConnectionRoleMap,
   buildImpactedHopMap,
   canvasCursorClass,
   interpolateVehiclePosition,
@@ -49,15 +52,19 @@ import {
   isSharedPrimitive,
   lotOrientation,
 } from "./geometries3D";
+import type { SimVehicleRender } from "./isoRenderer2D";
 import type { CityTree, StreetSegment } from "./streetGrid";
 
 interface CityCanvas3DProps {
   districts: District[];
   files: FileMetric[];
+  imports?: FileImport[];
   cochanges: CochangePair[];
   deps?: ExternalDep[];
   dataMap: DataMapMode;
   selectedFile: string | null;
+  selectedDock?: ExternalDep | null;
+  dockConsumers?: ReadonlySet<string>;
   blastRadius: BlastRadiusResult | null;
   activeTool?: string;
   showTraffic?: boolean;
@@ -66,8 +73,11 @@ interface CityCanvas3DProps {
   plazas?: Array<{ x: number; z: number; w: number; d: number; kind: string }>;
   streetLines?: { xLines: number[]; zLines: number[] };
   streetSegments?: StreetSegment[];
+  streetRoutes?: StreetRouteRibbon[];
   trees?: CityTree[];
   onSelectFile: (filePath: string | null) => void;
+  onSelectDock?: (dep: ExternalDep, dockX: number) => void;
+  onSelectVehicle?: (vehicle: SimVehicleRender) => void;
   onToolAction?: (file: FileMetric) => void;
 }
 
@@ -204,6 +214,12 @@ interface SceneHandle {
   facadeMaterials: THREE.MeshLambertMaterial[];
   batches: BuildingBatch[];
   districtPlates: { mesh: THREE.InstancedMesh; zones: ZoneType[] } | null;
+  dockMeta: {
+    meshes: THREE.InstancedMesh[];
+    pierMesh: THREE.InstancedMesh;
+    items: Array<{ dep: ExternalDep; dockX: number }>;
+  } | null;
+  visibleVehicles: SimVehicleRender[];
   applyAtmosphere: (tod: TimeOfDay) => void;
   updateBuildingColors: () => void;
   updateDynamicActors: () => void;
@@ -213,10 +229,13 @@ interface SceneHandle {
 const CityCanvas3D = memo(function CityCanvas3D({
   districts,
   files,
+  imports = [],
   cochanges,
   deps = [],
   dataMap,
   selectedFile,
+  selectedDock = null,
+  dockConsumers,
   blastRadius,
   activeTool = "inspect",
   showTraffic = false,
@@ -225,8 +244,11 @@ const CityCanvas3D = memo(function CityCanvas3D({
   plazas = [],
   streetLines,
   streetSegments,
+  streetRoutes = [],
   trees = [],
   onSelectFile,
+  onSelectDock,
+  onSelectVehicle,
   onToolAction,
 }: CityCanvas3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -241,24 +263,34 @@ const CityCanvas3D = memo(function CityCanvas3D({
 
   const latestRef = useRef({
     files,
+    imports,
     dataMap,
     selectedFile,
+    selectedDock,
+    dockConsumers,
     blastRadius,
     showTraffic,
     sim,
     activeTool,
     onSelectFile,
+    onSelectDock,
+    onSelectVehicle,
     onToolAction,
   });
   latestRef.current = {
     files,
+    imports,
     dataMap,
     selectedFile,
+    selectedDock,
+    dockConsumers,
     blastRadius,
     showTraffic,
     sim,
     activeTool,
     onSelectFile,
+    onSelectDock,
+    onSelectVehicle,
     onToolAction,
   };
 
@@ -437,6 +469,8 @@ const CityCanvas3D = memo(function CityCanvas3D({
       facadeMaterials: [],
       batches: [],
       districtPlates: null,
+      dockMeta: null,
+      visibleVehicles: [],
       requestRender,
       applyAtmosphere(tod: TimeOfDay) {
         if (lastAtmosphereTod === tod) return;
@@ -470,6 +504,11 @@ const CityCanvas3D = memo(function CityCanvas3D({
         const simBlackouts = cur.sim.getRenderFrame().blackoutFiles;
         lastAppliedBlackouts = simBlackouts;
         const impactedHop = buildImpactedHopMap(cur.blastRadius);
+        const connectionRoles = buildConnectionRoleMap(
+          cur.selectedFile,
+          cur.imports,
+          cur.blastRadius,
+        );
         const analytical = isAnalyticalDataMap(cur.dataMap);
         const color = new THREE.Color();
         const blendCol = new THREE.Color();
@@ -479,10 +518,28 @@ const CityCanvas3D = memo(function CityCanvas3D({
             if (simBlackouts.has(f.file_path)) {
               color.set("#1e293b");
             } else if (part.role === "main" || part.role === "turf") {
-              color.set(buildingColor3D(f, cur.dataMap, cur.selectedFile, impactedHop));
+              color.set(
+                buildingColor3D(
+                  f,
+                  cur.dataMap,
+                  cur.selectedFile,
+                  impactedHop,
+                  connectionRoles,
+                  cur.dockConsumers,
+                ),
+              );
             } else if (analytical && part.role !== "beacon") {
               color.set(part.tintHex ?? "#cbd5e1");
-              blendCol.set(buildingColor3D(f, cur.dataMap, cur.selectedFile, impactedHop));
+              blendCol.set(
+                buildingColor3D(
+                  f,
+                  cur.dataMap,
+                  cur.selectedFile,
+                  impactedHop,
+                  connectionRoles,
+                  cur.dockConsumers,
+                ),
+              );
               color.lerp(blendCol, 0.58);
             } else {
               color.set(part.tintHex ?? "#cbd5e1");
@@ -490,6 +547,17 @@ const CityCanvas3D = memo(function CityCanvas3D({
             batch.mesh.setColorAt(idx, color);
           });
           if (batch.mesh.instanceColor) batch.mesh.instanceColor.needsUpdate = true;
+        }
+
+        if (handle.dockMeta) {
+          handle.dockMeta.items.forEach(({ dep }, idx) => {
+            const isSelDock =
+              !cur.selectedFile && cur.selectedDock?.package_name === dep.package_name;
+            handle.dockMeta!.pierMesh.setColorAt(idx, color.set(isSelDock ? "#fb923c" : "#9b7653"));
+          });
+          if (handle.dockMeta.pierMesh.instanceColor) {
+            handle.dockMeta.pierMesh.instanceColor.needsUpdate = true;
+          }
         }
 
         const selObj = cur.selectedFile
@@ -514,12 +582,14 @@ const CityCanvas3D = memo(function CityCanvas3D({
         const prevVCount = vehiclesMesh.count;
         const prevFCount = firesMesh.count;
 
+        handle.visibleVehicles.length = 0;
         let vCount = 0;
         for (let i = 0; i < frame.vehicles.length && vCount < MAX_VEHICLES; i++) {
           const v = frame.vehicles[i];
           if (!cur.showTraffic && isAmbientVehicle(v.type) && !v.isExpress) {
             continue;
           }
+          handle.visibleVehicles.push(v);
           const isShip = v.type === "cargo_ship";
           const pos = interpolateVehiclePosition(v, alpha);
           actorDummy.position.set(
@@ -681,6 +751,41 @@ const CityCanvas3D = memo(function CityCanvas3D({
       return batch?.entries[hit.instanceId]?.file ?? null;
     };
 
+    const pickVehicle = (clientX: number, clientY: number): SimVehicleRender | null => {
+      if (handle.visibleVehicles.length === 0 || vehiclesMesh.count === 0) return null;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      ndc.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      raycaster.setFromCamera(ndc, activeCamera);
+      vehiclesMesh.computeBoundingSphere();
+      const hits = raycaster.intersectObject(vehiclesMesh, false);
+      const hit = hits[0];
+      if (!hit || hit.instanceId === undefined) return null;
+      return handle.visibleVehicles[hit.instanceId] ?? null;
+    };
+
+    const pickDock = (
+      clientX: number,
+      clientY: number,
+    ): { dep: ExternalDep; dockX: number } | null => {
+      const meta = handle.dockMeta;
+      if (!meta || meta.meshes.length === 0) return null;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      ndc.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      raycaster.setFromCamera(ndc, activeCamera);
+      const hits = raycaster.intersectObjects(meta.meshes, false);
+      const hit = hits[0];
+      if (!hit || hit.instanceId === undefined) return null;
+      return meta.items[hit.instanceId] ?? null;
+    };
+
     const dom = renderer.domElement;
 
     const onPointerDown = (e: PointerEvent) => {
@@ -833,9 +938,21 @@ const CityCanvas3D = memo(function CityCanvas3D({
       if (file) {
         if (cur.activeTool !== "inspect" && cur.onToolAction) cur.onToolAction(file);
         else cur.onSelectFile(file.file_path);
-      } else {
-        cur.onSelectFile(null);
+        return;
       }
+      if (cur.activeTool === "inspect") {
+        const veh = cur.onSelectVehicle ? pickVehicle(e.clientX, e.clientY) : null;
+        if (veh) {
+          cur.onSelectVehicle?.(veh);
+          return;
+        }
+        const dock = cur.onSelectDock ? pickDock(e.clientX, e.clientY) : null;
+        if (dock) {
+          cur.onSelectDock?.(dock.dep, dock.dockX);
+          return;
+        }
+      }
+      cur.onSelectFile(null);
     };
 
     const onPointerCancel = (e: PointerEvent) => {
@@ -1089,6 +1206,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
     const h = handleRef.current;
     if (!h) return;
     clearGroup(h.docksGroup);
+    h.dockMeta = null;
     const directDeps = deps.filter((d) => d.is_direct).slice(0, 10);
     if (directDeps.length === 0) {
       h.requestRender();
@@ -1101,7 +1219,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
     const shedGeom = new THREE.BoxGeometry(2.6, 0.85, 1.8);
     const shipGeom = new THREE.BoxGeometry(6.2, 0.9, 2.1);
 
-    const pierMat = new THREE.MeshLambertMaterial({ color: "#9b7653" });
+    const pierMat = new THREE.MeshLambertMaterial({ color: "#ffffff" });
     const shedMat = new THREE.MeshLambertMaterial({ color: "#b36247" });
     const shipMat = new THREE.MeshLambertMaterial({ color: "#d97706" });
 
@@ -1109,12 +1227,21 @@ const CityCanvas3D = memo(function CityCanvas3D({
     const shedMesh = new THREE.InstancedMesh(shedGeom, shedMat, directDeps.length);
     const shipMesh = new THREE.InstancedMesh(shipGeom, shipMat, directDeps.length);
     const dummy = new THREE.Object3D();
+    const pierCol = new THREE.Color();
+    const dockItems: Array<{ dep: ExternalDep; dockX: number }> = [];
 
-    directDeps.forEach((_, idx) => {
-      const dx = startX + idx * stride + 5.5 - WORLD_CENTER_X;
+    directDeps.forEach((dep, idx) => {
+      const worldDockX = startX + idx * stride + 5.5;
+      const dx = worldDockX - WORLD_CENTER_X;
+      dockItems.push({ dep, dockX: worldDockX });
+
       dummy.position.set(dx, -0.02, 56.8);
       dummy.updateMatrix();
       pierMesh.setMatrixAt(idx, dummy.matrix);
+      const isSelDock =
+        !latestRef.current.selectedFile &&
+        latestRef.current.selectedDock?.package_name === dep.package_name;
+      pierMesh.setColorAt(idx, pierCol.set(isSelDock ? "#fb923c" : "#9b7653"));
 
       dummy.position.set(dx - 2.4, 0.52, 56.0);
       dummy.updateMatrix();
@@ -1126,11 +1253,17 @@ const CityCanvas3D = memo(function CityCanvas3D({
     });
 
     pierMesh.instanceMatrix.needsUpdate = true;
+    if (pierMesh.instanceColor) pierMesh.instanceColor.needsUpdate = true;
     shedMesh.instanceMatrix.needsUpdate = true;
     shipMesh.instanceMatrix.needsUpdate = true;
     pierMesh.computeBoundingSphere();
     shedMesh.computeBoundingSphere();
     shipMesh.computeBoundingSphere();
+    h.dockMeta = {
+      meshes: [pierMesh, shedMesh, shipMesh],
+      pierMesh,
+      items: dockItems,
+    };
     h.docksGroup.add(pierMesh, shedMesh, shipMesh);
     h.requestRender();
   }, [deps]);
@@ -1263,7 +1396,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
   // Building tint & selection highlight updates (no geometry rebuild)
   useEffect(() => {
     handleRef.current?.updateBuildingColors();
-  }, [blastRadius, dataMap, selectedFile]);
+  }, [blastRadius, dataMap, dockConsumers, imports, selectedDock, selectedFile]);
 
   // Live simulation vehicles & fire markers (subscribed directly without App re-renders)
   useEffect(() => {
@@ -1289,15 +1422,64 @@ const CityCanvas3D = memo(function CityCanvas3D({
     return () => clearInterval(timer);
   }, [ambientSleeping, showTraffic, sim]);
 
-  // Dashed co-change fault arcs (only when building selected or blast radius active)
+  // Dashed co-change fault arcs + street-routed dependency/supply ribbons
   useEffect(() => {
     const h = handleRef.current;
     if (!h) return;
     clearGroup(h.faultsGroup);
     const pairs = selectFaultLines(cochanges, selectedFile, blastRadius);
-    if (pairs.length === 0) {
+    if (pairs.length === 0 && streetRoutes.length === 0) {
       h.requestRender();
       return;
+    }
+
+    if (streetRoutes.length > 0) {
+      const stripGeom = new THREE.BoxGeometry(1, 0.08, 0.62);
+      const chevronGeom = new THREE.ConeGeometry(0.6, 1.15, 3);
+      chevronGeom.rotateX(Math.PI * 0.5);
+      const ribbonMats: Record<StreetRouteRibbon["kind"], THREE.MeshBasicMaterial> = {
+        caller: new THREE.MeshBasicMaterial({ color: "#f59e0b", transparent: true, opacity: 0.9 }),
+        dependency: new THREE.MeshBasicMaterial({
+          color: "#22d3ee",
+          transparent: true,
+          opacity: 0.9,
+        }),
+        dock: new THREE.MeshBasicMaterial({ color: "#fb923c", transparent: true, opacity: 0.9 }),
+      };
+      const chevronMat = new THREE.MeshBasicMaterial({ color: "#ffffff" });
+
+      for (const route of streetRoutes) {
+        if (route.waypoints.length < 2) continue;
+        const mat = ribbonMats[route.kind];
+        for (let i = 0; i < route.waypoints.length - 1; i++) {
+          const a = route.waypoints[i];
+          const b = route.waypoints[i + 1];
+          const ax = a.x - WORLD_CENTER_X;
+          const az = a.z - WORLD_CENTER_Z;
+          const bx = b.x - WORLD_CENTER_X;
+          const bz = b.z - WORLD_CENTER_Z;
+          const len = Math.hypot(bx - ax, bz - az);
+          if (len < 0.15) continue;
+          const seg = new THREE.Mesh(stripGeom, mat);
+          seg.position.set((ax + bx) * 0.5, 0.34, (az + bz) * 0.5);
+          seg.rotation.y = -Math.atan2(bz - az, bx - ax);
+          seg.scale.set(len, 1, 1);
+          h.faultsGroup.add(seg);
+        }
+        const midIdx = Math.floor(route.waypoints.length / 2);
+        const a = route.waypoints[Math.max(0, midIdx - 1)];
+        const b = route.waypoints[midIdx];
+        const ax = a.x - WORLD_CENTER_X;
+        const az = a.z - WORLD_CENTER_Z;
+        const bx = b.x - WORLD_CENTER_X;
+        const bz = b.z - WORLD_CENTER_Z;
+        if (Math.hypot(bx - ax, bz - az) > 0.6) {
+          const chev = new THREE.Mesh(chevronGeom, chevronMat);
+          chev.position.set((ax + bx) * 0.5, 0.42, (az + bz) * 0.5);
+          chev.rotation.y = Math.atan2(bx - ax, bz - az);
+          h.faultsGroup.add(chev);
+        }
+      }
     }
 
     const byPath = new Map(files.map((f) => [f.file_path, f]));
@@ -1323,7 +1505,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
       h.faultsGroup.add(line);
     }
     h.requestRender();
-  }, [blastRadius, cochanges, files, selectedFile]);
+  }, [blastRadius, cochanges, files, selectedFile, streetRoutes]);
 
   useEffect(() => {
     if (mods.alt || mods.ctrl || mods.space) {

@@ -3,6 +3,7 @@ import * as THREE from "three";
 import type { BuildingArchetype, DataMapMode, FileMetric } from "../types/city";
 import { WORLD_CENTER_X, WORLD_CENTER_Z } from "./cameraStore";
 import {
+  type ConnectionRole,
   buildingPalette,
   buildingVariantIndex,
   computeBuildingHeight,
@@ -88,7 +89,17 @@ export function buildingColor3D(
   dataMap: DataMapMode,
   selectedFile: string | null,
   impactedHop: Map<string, number>,
+  connectionRoles?: Map<string, ConnectionRole>,
+  dockConsumers?: ReadonlySet<string>,
 ): string {
+  if (selectedFile && connectionRoles && connectionRoles.size > 1) {
+    const role = connectionRoles.get(file.file_path);
+    if (role === "selected") return "#fef08a";
+    if (role === "caller") return "#f59e0b";
+    if (role === "dependency") return "#06b6d4";
+    if (role === "transitive") return "#38bdf8";
+    return "#64748b";
+  }
   if (selectedFile && impactedHop.size > 0) {
     if (file.file_path === selectedFile) return "#fef08a";
     const hop = impactedHop.get(file.file_path);
@@ -97,6 +108,9 @@ export function buildingColor3D(
     return "#64748b";
   }
   if (selectedFile && file.file_path === selectedFile) return "#fef08a";
+  if (!selectedFile && dockConsumers && dockConsumers.size > 0) {
+    return dockConsumers.has(file.file_path) ? "#f97316" : "#64748b";
+  }
   return buildingPalette(file, dataMap).left;
 }
 

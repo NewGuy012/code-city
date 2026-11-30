@@ -17,6 +17,8 @@ import {
 } from "./cameraStore";
 import {
   ZONE_PALETTES,
+  buildConnectionRoleMap,
+  buildDockConsumerSet,
   buildingPalette,
   canvasCursorClass,
   interpolateVehiclePosition,
@@ -382,5 +384,102 @@ describe("isoRenderer2D projection", () => {
     );
     expect(interp.x).toBeLessThan(15);
     expect(interp.z).toBeCloseTo(20, 5);
+
+    const roleMap = buildConnectionRoleMap(
+      "b.py",
+      [
+        { snapshot_idx: 0, source_file: "a.py", target_file: "b.py" },
+        { snapshot_idx: 0, source_file: "b.py", target_file: "c.py" },
+      ],
+      {
+        source_file: "b.py",
+        snapshot_idx: 0,
+        impacted_files: [
+          { file_path: "a.py", hop_distance: 1 },
+          { file_path: "d.py", hop_distance: 2 },
+        ],
+        fault_lines: [],
+      },
+    );
+    expect(roleMap.get("b.py")).toBe("selected");
+    expect(roleMap.get("a.py")).toBe("caller");
+    expect(roleMap.get("c.py")).toBe("dependency");
+    expect(roleMap.get("d.py")).toBe("transitive");
+
+    const consumers = buildDockConsumerSet(
+      {
+        snapshot_idx: 0,
+        ecosystem: "pypi",
+        package_name: "fastapi",
+        version: "0.115",
+        is_direct: true,
+      },
+      [
+        {
+          ...fullFile,
+          file_path: "api.py",
+          role_signals: {
+            description: {
+              short_summary: "API endpoints",
+              detailed_overview: "",
+              responsibilities: [],
+              key_symbols: [],
+              endpoints: [],
+              endpoints_total: 0,
+              external_packages: ["fastapi"],
+              health_notes: [],
+              source: "ast",
+            },
+          },
+        },
+        {
+          ...fullFile,
+          file_path: "util.py",
+          role_signals: {},
+        },
+      ],
+    );
+    expect(consumers.has("api.py")).toBe(true);
+    expect(consumers.has("util.py")).toBe(false);
+
+    const dockHits: import("./isoRenderer2D").HitDock[] = [];
+    renderStaticCityLayer({
+      ctx: mockCtx,
+      width: 1280,
+      height: 720,
+      camera: cameraFromTarget(WORLD_CENTER_X, WORLD_CENTER_Z, 1.0),
+      districts: [],
+      files: [fullFile],
+      cochanges: [],
+      deps: [
+        {
+          snapshot_idx: 0,
+          ecosystem: "pypi",
+          package_name: "fastapi",
+          version: "0.115",
+          is_direct: true,
+        },
+      ],
+      dataMap: "living",
+      selectedFile: null,
+      selectedDock: null,
+      dockConsumers: consumers,
+      streetRoutes: [
+        {
+          kind: "dock",
+          waypoints: [
+            { x: 15, z: 100 },
+            { x: 20, z: 20 },
+          ],
+        },
+      ],
+      dockHitsOut: dockHits,
+      hoveredFile: null,
+      blastRadius: null,
+      addedFiles: new Set(),
+      removedLots: [],
+    });
+    expect(dockHits.length).toBe(1);
+    expect(dockHits[0].dep.package_name).toBe("fastapi");
   });
 });

@@ -1,9 +1,12 @@
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Building2,
   GitBranch,
   MessageSquarePlus,
+  Play,
   Wrench,
   X,
   Zap,
@@ -58,6 +61,9 @@ interface InspectorDrawerProps {
     body: string;
   }) => Promise<void>;
   onSelectFile: (filePath: string) => void;
+  onTraceFlow?: (filePath: string) => void;
+  onCutPower?: (filePath: string) => void;
+  outageActive?: boolean;
   jumpLineRequest?: { filePath: string; line: number; seq: number } | null;
   onClose: () => void;
   className?: string;
@@ -108,6 +114,9 @@ export function InspectorDrawer({
   onRequestFixDiff,
   onAddAnnotation,
   onSelectFile,
+  onTraceFlow,
+  onCutPower,
+  outageActive = false,
   jumpLineRequest = null,
   onClose,
   className = "absolute top-16 right-3 bottom-24 z-30",
@@ -311,19 +320,6 @@ export function InspectorDrawer({
         </button>
       </div>
 
-      <div className="grid grid-cols-3 gap-1.5 border-b border-white/[0.07] px-3.5 py-2.5">
-        {statTiles.map((t) => (
-          <div
-            key={t.label}
-            title={METRIC_PLAIN_EXPLANATIONS[t.label]}
-            className="rounded-lg bg-white/[0.04] px-2 py-1.5"
-          >
-            <div className="text-[9px] uppercase tracking-wider text-slate-400">{t.label}</div>
-            <div className={`sim-pixel-badge font-mono text-xs font-bold ${t.tone}`}>{t.value}</div>
-          </div>
-        ))}
-      </div>
-
       <div className="flex items-center gap-1 border-b border-white/10 px-3 py-1.5 text-[11px]">
         {tabs.map((t) => (
           <button
@@ -350,6 +346,56 @@ export function InspectorDrawer({
       <div className="sim-scrollbar flex-1 space-y-3 overflow-y-auto px-3.5 py-3 text-xs">
         {activeTab === "overview" && (
           <>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] px-2.5 py-2">
+              <div className="flex items-center gap-2 text-[11px]">
+                <span
+                  className="inline-flex items-center gap-1 font-mono text-amber-300"
+                  title="Incoming modules calling this file"
+                >
+                  <ArrowLeft className="h-3 w-3" />
+                  {incomingCount} {incomingCount === 1 ? "caller" : "callers"}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span
+                  className="inline-flex items-center gap-1 font-mono text-cyan-300"
+                  title="Direct outgoing dependencies imported by this file"
+                >
+                  {outgoingImports.length} {outgoingImports.length === 1 ? "call" : "calls"}
+                  <ArrowRight className="h-3 w-3" />
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {onTraceFlow && (
+                  <button
+                    type="button"
+                    data-testid="trace-flow-btn"
+                    onClick={() => onTraceFlow(file.file_path)}
+                    title="Dispatch an express transit shuttle along this module's dependency street route"
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/30"
+                  >
+                    <Play className="h-2.5 w-2.5" />
+                    <span>Trace Flow</span>
+                  </button>
+                )}
+                {onCutPower && (
+                  <button
+                    type="button"
+                    data-testid="cut-power-btn"
+                    onClick={() => onCutPower(file.file_path)}
+                    title="Simulate a hop-by-hop power outage wave across everything that breaks if this module goes down"
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                      outageActive
+                        ? "border-rose-400/50 bg-rose-500/25 text-rose-100"
+                        : "border-amber-400/35 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                    }`}
+                  >
+                    <Zap className="h-2.5 w-2.5" />
+                    <span>Cut Power</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
             <BuildingDescriptionSection
               file={file}
               district={district}
@@ -372,6 +418,23 @@ export function InspectorDrawer({
               }}
               onOpenCouplingTab={() => setActiveTab("coupling")}
             />
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {statTiles.map((t) => (
+                <div
+                  key={t.label}
+                  title={METRIC_PLAIN_EXPLANATIONS[t.label]}
+                  className="rounded-lg bg-white/[0.04] px-2 py-1.5"
+                >
+                  <div className="text-[9px] uppercase tracking-wider text-slate-400">
+                    {t.label}
+                  </div>
+                  <div className={`sim-pixel-badge font-mono text-xs font-bold ${t.tone}`}>
+                    {t.value}
+                  </div>
+                </div>
+              ))}
+            </div>
 
             <CodeExplorerSection
               filePath={file.file_path}

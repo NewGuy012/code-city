@@ -1,5 +1,10 @@
 import { deriveStreetLinesAndPlazas } from "../city/streetGrid";
-import type { District, FileImport, FileMetric } from "../types/city";
+import type { District, ExternalDep, FileImport, FileMetric } from "../types/city";
+
+export interface StreetRouteRibbon {
+  kind: "caller" | "dependency" | "dock";
+  waypoints: Array<{ x: number; z: number }>;
+}
 
 export interface RoadNode {
   id: string;
@@ -245,6 +250,69 @@ export function findStreetPath(
       { x: goalNode.x, z: goalNode.z },
     ],
   };
+}
+
+export function computeSelectedStreetRoutes(
+  graph: RoadGraph,
+  files: readonly FileMetric[],
+  imports: readonly FileImport[],
+  selectedFile: string | null,
+  selectedDock: ExternalDep | null,
+  dockConsumers: ReadonlySet<string>,
+): StreetRouteRibbon[] {
+  const routes: StreetRouteRibbon[] = [];
+  const fileByPath = new Map(files.map((f) => [f.file_path, f]));
+
+  if (selectedFile) {
+    const selNodeId = graph.fileToNode.get(selectedFile);
+    const selFile = fileByPath.get(selectedFile);
+    if (!selNodeId || !selFile) return routes;
+
+    const callers: string[] = [];
+    const deps: string[] = [];
+    for (const imp of imports) {
+      if (imp.target_file === selectedFile && imp.source_file !== selectedFile) {
+        if (!callers.includes(imp.source_file) && callers.length < 8) callers.push(imp.source_file);
+      } else if (imp.source_file === selectedFile && imp.target_file !== selectedFile) {
+        if (!deps.includes(imp.target_file) && deps.length < 8) deps.push(imp.target_file);
+      }
+    }
+
+    for (const cPath of callers) {
+      const cNodeId = graph.fileToNode.get(cPath);
+      if (!cNodeId) continue;
+      const res = findStreetPath(graph, cNodeId, selNodeId);
+      if (res.waypoints.length >= 2) {
+        routes.push({ kind: "caller", waypoints: res.waypoints });
+      }
+    }
+    for (const dPath of deps) {
+      const dNodeId = graph.fileToNode.get(dPath);
+      if (!dNodeId) continue;
+      const res = findStreetPath(graph, selNodeId, dNodeId);
+      if (res.waypoints.length >= 2) {
+        routes.push({ kind: "dependency", waypoints: res.waypoints });
+      }
+    }
+    return routes;
+  }
+
+  if (selectedDock && dockConsumers.size > 0 && graph.nodes.length > 0) {
+    const startId = graph.harborNodeIds[0] ?? graph.nodes[0].id;
+    let count = 0;
+    for (const fPath of dockConsumers) {
+      if (count >= 10) break;
+      const goalId = graph.fileToNode.get(fPath);
+      if (!goalId) continue;
+      const res = findStreetPath(graph, startId, goalId);
+      if (res.waypoints.length >= 2) {
+        routes.push({ kind: "dock", waypoints: res.waypoints });
+        count++;
+      }
+    }
+  }
+
+  return routes;
 }
 
 export function detectImportCycles(imports: FileImport[]): string[][] {

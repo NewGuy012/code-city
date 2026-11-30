@@ -19,7 +19,7 @@ import {
   type ShadePalette,
   type VehicleKind,
   ZONE_PALETTES,
-  buildImpactedHopMap,
+  buildConnectionRoleMap,
   buildingPalette,
   computeBuildingHeight,
   interpolateVehiclePosition,
@@ -28,6 +28,7 @@ import {
   resolveVehicleColor,
   selectFaultLines,
 } from "./cityTheme";
+import type { StreetRouteRibbon } from "../game/roadGraph";
 import type { CityTree, StreetSegment } from "./streetGrid";
 
 export interface Camera2D {
@@ -89,10 +90,13 @@ export interface RenderStaticCityArgs {
   timeOfDay?: TimeOfDay;
   districts: District[];
   files: FileMetric[];
+  imports?: FileImport[];
   cochanges: CochangePair[];
   deps: ExternalDep[];
   dataMap: DataMapMode;
   selectedFile: string | null;
+  selectedDock?: ExternalDep | null;
+  dockConsumers?: ReadonlySet<string>;
   hoveredFile: string | null;
   blastRadius: BlastRadiusResult | null;
   addedFiles: Set<string>;
@@ -101,6 +105,7 @@ export interface RenderStaticCityArgs {
   plazas?: Array<{ x: number; z: number; w: number; d: number; kind: string }>;
   streetLines?: { xLines: number[]; zLines: number[] };
   streetSegments?: StreetSegment[];
+  streetRoutes?: StreetRouteRibbon[];
   trees?: CityTree[];
   dockHitsOut?: HitDock[];
 }
@@ -963,6 +968,7 @@ function drawSupplyDocks(
   ctx: CanvasRenderingContext2D,
   proj: IsoProjector,
   deps: ExternalDep[],
+  selectedDock?: ExternalDep | null,
   dockHitsOut?: HitDock[],
 ): void {
   const zoom = proj.zoom;
@@ -973,6 +979,9 @@ function drawSupplyDocks(
   directDeps.forEach((dep, idx) => {
     const dockX = startX + idx * stride;
     const dockZ = 106;
+    const isSel =
+      selectedDock && selectedDock.package_name.toLowerCase() === dep.package_name.toLowerCase();
+    const pierStroke = isSel ? "#fde047" : "rgba(71, 51, 33, 0.55)";
     drawIsoPrism(
       ctx,
       proj,
@@ -983,8 +992,8 @@ function drawSupplyDocks(
       -1.2 * zoom,
       2.2 * zoom,
       { roof: "#9b7653", left: "#7c5b3e", right: "#5c422c", accent: "#d4b483" },
-      "rgba(71, 51, 33, 0.55)",
-      0.8,
+      pierStroke,
+      isSel ? 1.8 : 0.8,
     );
     drawIsoPrism(
       ctx,
@@ -996,8 +1005,8 @@ function drawSupplyDocks(
       1.0 * zoom,
       1.6 * zoom,
       { roof: "#b36247", left: "#cbd5e1", right: "#94a3b8", accent: "#f8fafc" },
-      "rgba(51, 65, 85, 0.4)",
-      0.7,
+      isSel ? "#fde047" : "rgba(51, 65, 85, 0.4)",
+      isSel ? 1.4 : 0.7,
     );
     drawIsoPrism(
       ctx,
@@ -1009,18 +1018,18 @@ function drawSupplyDocks(
       -1.0 * zoom,
       2.1 * zoom,
       { roof: "#d97706", left: "#334155", right: "#1e293b", accent: "#f1f5f9" },
-      "rgba(226, 232, 240, 0.35)",
-      0.7,
+      isSel ? "#fde047" : "rgba(226, 232, 240, 0.35)",
+      isSel ? 1.4 : 0.7,
     );
     if (zoom >= 0.65) {
       const lbl = proj.project(dockX + 5.2, dockZ + 3.2, 4.2 * zoom);
-      ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+      ctx.fillStyle = isSel ? "rgba(250, 204, 21, 0.94)" : "rgba(15, 23, 42, 0.78)";
       const txt = dep.package_name.slice(0, 14);
       ctx.font = `600 ${Math.max(8, Math.round(9 * zoom))}px ui-monospace, monospace`;
       ctx.textAlign = "center";
       const tw = ctx.measureText(txt).width + 6;
       ctx.fillRect(lbl.x - tw * 0.5, lbl.y - 8, tw, 11);
-      ctx.fillStyle = "#f1f5f9";
+      ctx.fillStyle = isSel ? "#0f172a" : "#f1f5f9";
       ctx.fillText(txt, lbl.x, lbl.y);
     }
     if (dockHitsOut) {
@@ -1070,10 +1079,13 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
     timeOfDay = "day",
     districts,
     files,
+    imports = [],
     cochanges,
     deps,
     dataMap,
     selectedFile,
+    selectedDock = null,
+    dockConsumers,
     hoveredFile,
     blastRadius,
     addedFiles,
@@ -1082,6 +1094,7 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
     plazas = [],
     streetLines,
     streetSegments,
+    streetRoutes = [],
     trees = [],
     dockHitsOut,
   } = args;
@@ -1093,7 +1106,7 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
   ctx.clearRect(0, 0, width, height);
   drawOceanAndIsland(ctx, proj, width, height, timeOfDay, analytical);
   drawRoadsAndCrosswalks(ctx, proj, streetLines, streetSegments, timeOfDay);
-  drawSupplyDocks(ctx, proj, deps, dockHitsOut);
+  drawSupplyDocks(ctx, proj, deps, selectedDock, dockHitsOut);
 
   // Districts, plazas & demolished ghost lots
   for (const dist of districts) {
@@ -1168,8 +1181,62 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
     ctx.restore();
   }
 
+  // Street-routed connection ribbons for selected building or supply dock
+  if (streetRoutes.length > 0) {
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const route of streetRoutes) {
+      if (route.waypoints.length < 2) continue;
+      const col =
+        route.kind === "caller"
+          ? "rgba(245, 158, 11, 0.85)"
+          : route.kind === "dependency"
+            ? "rgba(34, 211, 238, 0.85)"
+            : "rgba(251, 146, 60, 0.85)";
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(2.2, 3.0 * zoom);
+      ctx.beginPath();
+      const p0 = proj.project(route.waypoints[0].x, route.waypoints[0].z, 0.28);
+      ctx.moveTo(p0.x, p0.y);
+      for (let i = 1; i < route.waypoints.length; i++) {
+        const pi = proj.project(route.waypoints[i].x, route.waypoints[i].z, 0.28);
+        ctx.lineTo(pi.x, pi.y);
+      }
+      ctx.stroke();
+
+      // Draw one compact directional chevron at the midpoint of the path
+      const midIdx = Math.floor(route.waypoints.length / 2);
+      const a = proj.project(
+        route.waypoints[Math.max(0, midIdx - 1)].x,
+        route.waypoints[Math.max(0, midIdx - 1)].z,
+        0.3,
+      );
+      const b = proj.project(route.waypoints[midIdx].x, route.waypoints[midIdx].z, 0.3);
+      const mx = (a.x + b.x) * 0.5;
+      const my = (a.y + b.y) * 0.5;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 4) {
+        const ux = dx / len;
+        const uy = dy / len;
+        const sz = Math.max(3.5, 4.8 * zoom);
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.moveTo(mx + ux * sz, my + uy * sz);
+        ctx.lineTo(mx - ux * sz * 0.6 - uy * sz * 0.65, my - uy * sz * 0.6 + ux * sz * 0.65);
+        ctx.lineTo(mx - ux * sz * 0.6 + uy * sz * 0.65, my - uy * sz * 0.6 - ux * sz * 0.65);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
   // Fast geometric ground-shadow pass (no expensive Canvas shadowBlur)
-  const impactedHop = buildImpactedHopMap(blastRadius);
+  const roleMap = buildConnectionRoleMap(selectedFile, imports, blastRadius);
+  const hasDockFilter = Boolean(selectedDock && dockConsumers && dockConsumers.size > 0);
   const buildingProps = files.map((file) => {
     const pad = Math.min(0.42, Math.min(file.layout_w, file.layout_d) * 0.12);
     const rawW = Math.max(0.85, file.layout_w - pad * 2);
@@ -1238,27 +1305,39 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
     const isSelected = selectedFile === file.file_path;
     const isHovered = hoveredFile === file.file_path;
     const isAdded = addedFiles.has(file.file_path);
-    const hop = impactedHop.get(file.file_path);
+    const connRole = roleMap.get(file.file_path);
 
     let palette = buildingPalette(file, dataMap);
     let stroke = isAdded ? "rgba(16, 185, 129, 0.85)" : "rgba(15, 23, 42, 0.65)";
     let hasHighlightStroke = false;
     let alpha = 1.0;
 
-    if (selectedFile && blastRadius) {
+    if (selectedFile && roleMap.size > 1) {
       if (isSelected) {
         stroke = "#fef08a";
         hasHighlightStroke = true;
-      } else if (hop === 1) {
+      } else if (connRole === "caller") {
         palette = { roof: "#fde047", left: "#f59e0b", right: "#b45309", accent: "#fef9c3" };
         stroke = "#fbbf24";
         hasHighlightStroke = true;
-      } else if (hop !== undefined && hop >= 2) {
+      } else if (connRole === "dependency") {
+        palette = { roof: "#67e8f9", left: "#06b6d4", right: "#0e7490", accent: "#cffafe" };
+        stroke = "#22d3ee";
+        hasHighlightStroke = true;
+      } else if (connRole === "transitive") {
         palette = { roof: "#7dd3fc", left: "#0284c7", right: "#0369a1", accent: "#e0f2fe" };
         stroke = "#38bdf8";
         hasHighlightStroke = true;
       } else {
-        alpha = 0.28;
+        alpha = 0.36;
+      }
+    } else if (hasDockFilter && dockConsumers) {
+      if (dockConsumers.has(file.file_path)) {
+        palette = { roof: "#fdba74", left: "#ea580c", right: "#9a3412", accent: "#ffedd5" };
+        stroke = "#fb923c";
+        hasHighlightStroke = true;
+      } else {
+        alpha = 0.38;
       }
     } else if (isSelected) {
       stroke = "#fef08a";

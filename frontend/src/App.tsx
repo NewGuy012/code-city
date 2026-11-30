@@ -3,22 +3,26 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { CityCanvas2D } from "./city/CityCanvas2D";
 import { cameraStore, useUnifiedCameraHotkeys } from "./city/cameraStore";
-import type { GhostLot } from "./city/isoRenderer2D";
+import { buildDockConsumerSet } from "./city/cityTheme";
+import type { GhostLot, SimVehicleRender } from "./city/isoRenderer2D";
 import { deriveStreetLinesAndPlazas } from "./city/streetGrid";
 import { AdvisorCouncilModal } from "./components/AdvisorCouncilModal";
 import { CameraControlsHUD } from "./components/CameraControlsHUD";
 import { CitySearchModal, type CitySearchSelection } from "./components/CitySearchModal";
+import { CommuterTripCard } from "./components/CommuterTripCard";
 import { DataMapBar } from "./components/DataMapBar";
 import { DisastersMenu } from "./components/DisastersMenu";
 import { EconomyBar } from "./components/EconomyBar";
 import { HealthCardModal } from "./components/HealthCardModal";
 import { InspectorDrawer } from "./components/InspectorDrawer";
+import { JourneyBreadcrumbs } from "./components/JourneyBreadcrumbs";
 import { MAYOR_TOOLS, MayorToolbar } from "./components/MayorToolbar";
 import { MayorWelcomeModal } from "./components/MayorWelcomeModal";
 import { Minimap2D } from "./components/Minimap2D";
 import { type AppMode, ModeAndUtilitiesBar } from "./components/ModeAndUtilitiesBar";
 import { OnboardingTour } from "./components/OnboardingTour";
 import { RepoAnalyzePopover } from "./components/RepoAnalyzePopover";
+import { SupplyDockCard } from "./components/SupplyDockCard";
 import { TimeScrubber } from "./components/TimeScrubber";
 import {
   type HudPopoverId,
@@ -36,6 +40,7 @@ import {
   buildTourLandmarks,
 } from "./data/cityDataClient";
 import { type AdvisorMission, evaluateAdvisorMissions } from "./game/missions";
+import { buildRoadGraph, computeSelectedStreetRoutes } from "./game/roadGraph";
 import {
   type MayorToolId,
   type SandboxActionRecord,
@@ -60,6 +65,7 @@ import type {
   BuildingDescription,
   CityBriefing,
   DataMapMode,
+  ExternalDep,
   FileMetric,
   FileSourcePayload,
   LintDiagnostic,
@@ -132,6 +138,18 @@ export function App() {
   const [ambientSleeping, setAmbientSleeping] = useState(false);
   const lastActivityMsRef = useRef<number>(Date.now());
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [selectedDock, setSelectedDock] = useState<{ dep: ExternalDep; dockX: number } | null>(
+    null,
+  );
+  const [selectedVehicle, setSelectedVehicle] = useState<SimVehicleRender | null>(null);
+  const [activeTraceId, setActiveTraceId] = useState<string | null>(null);
+  const [followVehicleId, setFollowVehicleId] = useState<string | null>(
+    () => cameraStore.getState().followVehicleId,
+  );
+  const [visitNav, setVisitNav] = useState<{ history: string[]; index: number }>({
+    history: [],
+    index: -1,
+  });
   const [searchOpen, setSearchOpen] = useState(false);
   const [jumpLineRequest, setJumpLineRequest] = useState<{
     filePath: string;
@@ -238,6 +256,7 @@ export function App() {
 
     const syncLoop = () => {
       const st = cameraStore.getState();
+      setFollowVehicleId((prev) => (prev === st.followVehicleId ? prev : st.followVehicleId));
       if (st.followVehicleId && !showTrafficRef.current) {
         setShowTraffic(true);
       }
@@ -279,24 +298,32 @@ export function App() {
     };
   }, []);
 
-  // 10Hz traffic & city-health simulation loop (zero React re-renders in Explore mode)
+  const hasActiveOutage = Boolean(simState.activeDisaster && !simState.activeDisaster.resolved);
+
+  // 10Hz traffic & city-health simulation loop (zero React re-renders during normal idle/traffic)
   useEffect(() => {
     if (!effectiveBundle) return;
     const ambientOnly = appMode === "explore";
-    if (ambientOnly && (!showTraffic || ambientSleeping)) return;
+    const needsTransientTick = hasActiveOutage || activeTraceId !== null;
+    if (ambientOnly && !needsTransientTick && (!showTraffic || ambientSleeping)) return;
     if (ambientOnly) {
       sim.stepAmbient(effectiveBundle);
+      syncSimHud(false);
     } else {
       syncSimHud(false, sim.step(effectiveBundle));
     }
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       if (ambientOnly) {
-        if (Date.now() - lastActivityMsRef.current > IDLE_SLEEP_MS) {
+        if (!needsTransientTick && Date.now() - lastActivityMsRef.current > IDLE_SLEEP_MS) {
           setAmbientSleeping(true);
           return;
         }
         sim.stepAmbient(effectiveBundle);
+        syncSimHud(false);
+        if (activeTraceId && !sim.getVehicleById(activeTraceId)) {
+          setActiveTraceId(null);
+        }
         return;
       }
       const spd = sim.getSpeed();
@@ -306,9 +333,21 @@ export function App() {
         next = sim.step(effectiveBundle);
       }
       syncSimHud(false, next);
+      if (activeTraceId && !sim.getVehicleById(activeTraceId)) {
+        setActiveTraceId(null);
+      }
     }, 100);
     return () => clearInterval(timer);
-  }, [ambientSleeping, appMode, effectiveBundle, showTraffic, sim, syncSimHud]);
+  }, [
+    activeTraceId,
+    ambientSleeping,
+    appMode,
+    effectiveBundle,
+    hasActiveOutage,
+    showTraffic,
+    sim,
+    syncSimHud,
+  ]);
 
   const [blastRadius, setBlastRadius] = useState<BlastRadiusResult | null>(null);
   const [fileDiagnostics, setFileDiagnostics] = useState<LintDiagnostic[]>([]);
@@ -386,20 +425,56 @@ export function App() {
     [appMode, sim, syncSimHud],
   );
 
-  const handleCanvasSelectFile = useCallback((filePath: string | null) => {
-    setTourAutoPlay(false);
-    setSelectedFile(filePath);
-  }, []);
+  const selectFileWithHistory = useCallback(
+    (filePath: string | null, opts?: { historyIndex?: number }) => {
+      setSelectedFile(filePath);
+      if (filePath === null) return;
+      setSelectedDock(null);
+      if (opts?.historyIndex !== undefined) {
+        const idx = opts.historyIndex;
+        setVisitNav((prev) =>
+          idx >= 0 && idx < prev.history.length ? { ...prev, index: idx } : prev,
+        );
+        return;
+      }
+      setVisitNav((prev) => {
+        const sliced = prev.index >= 0 ? prev.history.slice(0, prev.index + 1) : prev.history;
+        if (sliced[sliced.length - 1] === filePath) {
+          return { history: sliced, index: sliced.length - 1 };
+        }
+        const next = [...sliced, filePath].slice(-24);
+        return { history: next, index: next.length - 1 };
+      });
+    },
+    [],
+  );
+
+  const handleCanvasSelectFile = useCallback(
+    (filePath: string | null) => {
+      setTourAutoPlay(false);
+      if (filePath === null) {
+        setSelectedDock(null);
+        setSelectedVehicle(null);
+        setSelectedFile(null);
+        return;
+      }
+      selectFileWithHistory(filePath);
+    },
+    [selectFileWithHistory],
+  );
 
   const flyToLot = useCallback(
-    (lot: {
-      file_path: string;
-      layout_x: number;
-      layout_z: number;
-      layout_w: number;
-      layout_d: number;
-    }) => {
-      setSelectedFile(lot.file_path);
+    (
+      lot: {
+        file_path: string;
+        layout_x: number;
+        layout_z: number;
+        layout_w: number;
+        layout_d: number;
+      },
+      opts?: { historyIndex?: number },
+    ) => {
+      selectFileWithHistory(lot.file_path, opts);
       cameraStore.flyTo({
         targetX: lot.layout_x + lot.layout_w * 0.5,
         targetZ: lot.layout_z + lot.layout_d * 0.5,
@@ -407,7 +482,7 @@ export function App() {
         durationMs: 480,
       });
     },
-    [],
+    [selectFileWithHistory],
   );
 
   // Re-evaluate SQL-driven Advisor Quests when effectiveBundle changes in Play mode
@@ -458,6 +533,17 @@ export function App() {
           setPendingTransitStart(null);
           return;
         }
+        if (selectedVehicle !== null) {
+          if (cameraStore.getState().followVehicleId === selectedVehicle.id) {
+            cameraStore.setState({ followVehicleId: null });
+          }
+          setSelectedVehicle(null);
+          return;
+        }
+        if (selectedDock !== null) {
+          setSelectedDock(null);
+          return;
+        }
         if (selectedFile !== null) {
           setSelectedFile(null);
           return;
@@ -485,7 +571,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeTool, openPopover, selectedFile, zenMode]);
+  }, [activeTool, openPopover, selectedDock, selectedFile, selectedVehicle, zenMode]);
 
   const loadRepoData = useCallback(
     async (owner: string, repo: string, baseUrl: string, force = false) => {
@@ -511,6 +597,10 @@ export function App() {
         setLiveBranchName(null);
         setPendingTransitStart(null);
         setSelectedFile(null);
+        setSelectedDock(null);
+        setSelectedVehicle(null);
+        setActiveTraceId(null);
+        setVisitNav({ history: [], index: -1 });
         setBlastRadius(null);
         setTourActive(false);
         setLiveBriefing(null);
@@ -836,6 +926,7 @@ export function App() {
       const dist = effectiveBundle?.districts.find((d) => d.district_path === districtPath);
       if (!dist) return;
       setSelectedFile(null);
+      setSelectedDock(null);
       cameraStore.flyTo({
         targetX: dist.bounds_x + dist.bounds_w * 0.5,
         targetZ: dist.bounds_z + dist.bounds_d * 0.5,
@@ -851,12 +942,128 @@ export function App() {
     return deriveStreetLinesAndPlazas(effectiveBundle.districts, effectiveBundle.files);
   }, [effectiveBundle]);
 
+  const roadGraph = useMemo(() => {
+    if (!effectiveBundle) return null;
+    return buildRoadGraph(
+      effectiveBundle.districts,
+      effectiveBundle.files,
+      effectiveBundle.imports,
+    );
+  }, [effectiveBundle]);
+
+  const dockConsumers = useMemo(() => {
+    if (!effectiveBundle || !selectedDock) return undefined;
+    return buildDockConsumerSet(selectedDock.dep, effectiveBundle.files);
+  }, [effectiveBundle, selectedDock]);
+
+  const dockConsumerFiles = useMemo(() => {
+    if (!effectiveBundle || !dockConsumers || dockConsumers.size === 0) return [];
+    return effectiveBundle.files
+      .filter((f) => dockConsumers.has(f.file_path))
+      .sort((a, b) => b.sloc - a.sloc);
+  }, [dockConsumers, effectiveBundle]);
+
+  const streetRoutes = useMemo(() => {
+    if (!effectiveBundle || !roadGraph) return [];
+    return computeSelectedStreetRoutes(
+      roadGraph,
+      effectiveBundle.files,
+      effectiveBundle.imports,
+      selectedFile,
+      selectedFile ? null : (selectedDock?.dep ?? null),
+      dockConsumers ?? new Set<string>(),
+    );
+  }, [dockConsumers, effectiveBundle, roadGraph, selectedDock, selectedFile]);
+
   const handleFocusFile = useCallback(
     (filePath: string) => {
       const f = effectiveBundle?.files.find((item) => item.file_path === filePath);
       if (f) flyToLot(f);
     },
     [effectiveBundle, flyToLot],
+  );
+
+  const handleNavigateHistory = useCallback(
+    (idx: number) => {
+      const path = visitNav.history[idx];
+      if (!path) return;
+      const f = effectiveBundle?.files.find((item) => item.file_path === path);
+      if (f) {
+        flyToLot(f, { historyIndex: idx });
+      } else {
+        selectFileWithHistory(path, { historyIndex: idx });
+      }
+    },
+    [effectiveBundle, flyToLot, selectFileWithHistory, visitNav.history],
+  );
+
+  const handleSelectDock = useCallback((dep: ExternalDep, dockX: number) => {
+    setTourAutoPlay(false);
+    setSelectedFile(null);
+    setSelectedDock({ dep, dockX });
+  }, []);
+
+  const handleSelectVehicle = useCallback((vehicle: SimVehicleRender) => {
+    setTourAutoPlay(false);
+    setSelectedVehicle(vehicle);
+  }, []);
+
+  const handleTraceFlow = useCallback(
+    (filePath: string) => {
+      if (!effectiveBundle) return;
+      lastActivityMsRef.current = Date.now();
+      setAmbientSleeping(false);
+      const res = sim.dispatchTraceFlow(filePath, effectiveBundle);
+      if (!res) {
+        setToastMsg(`No street route from ${filePath.split("/").pop() ?? filePath}`);
+        return;
+      }
+      const veh = sim.getVehicleById(res.vehicleId);
+      if (veh) {
+        setSelectedVehicle(veh);
+      }
+      setActiveTraceId(res.vehicleId);
+      setToastMsg(`Tracing ${res.label}`);
+    },
+    [effectiveBundle, sim],
+  );
+
+  const handleCutPowerWave = useCallback(
+    (filePath: string) => {
+      if (!effectiveBundle) return;
+      const snap = sim.getSnapshot();
+      if (
+        snap.activeDisaster?.kind === "power_outage" &&
+        !snap.activeDisaster.resolved &&
+        snap.activeDisaster.targetLabel === filePath
+      ) {
+        sim.clearDisaster();
+        syncSimHud(true);
+        setToastMsg("Power grid restored");
+        return;
+      }
+      lastActivityMsRef.current = Date.now();
+      setAmbientSleeping(false);
+      const impacted =
+        blastRadius && blastRadius.source_file === filePath
+          ? blastRadius.impacted_files
+          : computeImpactedFiles(filePath, effectiveBundle.imports).map((fp) => ({
+              file_path: fp,
+              hop_distance: 1,
+            }));
+      const greenbeltProtected =
+        appMode === "play" && overlayResult?.protectedDistricts.size
+          ? new Set(
+              effectiveBundle.files
+                .filter((f) => overlayResult.protectedDistricts.has(f.district_path))
+                .map((f) => f.file_path),
+            )
+          : new Set<string>();
+      sim.triggerPowerOutageWave(filePath, impacted, greenbeltProtected, effectiveBundle);
+      soundEngine.playDisaster();
+      syncSimHud(true);
+    },
+    [appMode, blastRadius, effectiveBundle, overlayResult, sim, syncSimHud],
   );
 
   const handleSearchSelection = useCallback(
@@ -870,19 +1077,27 @@ export function App() {
         handleFocusFile(sel.filePath);
         setJumpLineRequest({ filePath: sel.filePath, line: sel.line, seq: ++jumpSeqRef.current });
       } else if (sel.type === "package") {
-        const directIdx = effectiveBundle.deps
-          .filter((d) => d.is_direct)
-          .slice(0, 10)
-          .findIndex((d) => d.package_name === sel.packageName);
+        const directDeps = effectiveBundle.deps.filter((d) => d.is_direct).slice(0, 10);
+        const directIdx = directDeps.findIndex((d) => d.package_name === sel.packageName);
+        const depObj =
+          (directIdx >= 0 ? directDeps[directIdx] : null) ??
+          effectiveBundle.deps.find((d) => d.package_name === sel.packageName) ??
+          null;
+        const dockX =
+          directIdx >= 0
+            ? (directDeps.length > 8 ? 6 : 10) + directIdx * (directDeps.length > 8 ? 13 : 16) + 5.5
+            : 70;
         if (directIdx >= 0) {
-          const stride = effectiveBundle.deps.filter((d) => d.is_direct).length > 8 ? 13 : 16;
-          const startX = effectiveBundle.deps.filter((d) => d.is_direct).length > 8 ? 6 : 10;
           cameraStore.flyTo({
-            targetX: startX + directIdx * stride + 5,
+            targetX: dockX,
             targetZ: 106,
             zoom: 1.45,
             durationMs: 480,
           });
+        }
+        if (depObj) {
+          setSelectedFile(null);
+          setSelectedDock({ dep: depObj, dockX });
         }
         setToastMsg(`Supply Dock: ${sel.packageName}`);
       }
@@ -1216,6 +1431,20 @@ export function App() {
     [appMode, syncSimHud],
   );
 
+  const handleDispatchDockCargo = useCallback(() => {
+    if (!effectiveBundle || !selectedDock) return;
+    lastActivityMsRef.current = Date.now();
+    setAmbientSleeping(false);
+    if (!showTraffic) setShowTraffic(true);
+    sim.dispatchDockCargo(
+      selectedDock.dep.package_name,
+      selectedDock.dockX,
+      dockConsumerFiles,
+      effectiveBundle,
+    );
+    setToastMsg(`Dispatched cargo from ${selectedDock.dep.package_name}`);
+  }, [dockConsumerFiles, effectiveBundle, selectedDock, showTraffic, sim]);
+
   const activeToolMeta =
     appMode !== "play" || activeTool === "inspect"
       ? null
@@ -1225,10 +1454,13 @@ export function App() {
     ? {
         districts: effectiveBundle.districts,
         files: effectiveBundle.files,
+        imports: effectiveBundle.imports,
         cochanges: effectiveBundle.cochanges,
         deps: effectiveBundle.deps,
         dataMap,
         selectedFile,
+        selectedDock: selectedDock?.dep ?? null,
+        dockConsumers,
         blastRadius,
         showTraffic,
         ambientSleeping,
@@ -1236,9 +1468,12 @@ export function App() {
         plazas: streetGrid.plazas,
         streetLines: streetGrid,
         streetSegments: streetGrid.segments,
+        streetRoutes,
         trees: streetGrid.trees,
         activeTool,
         onSelectFile: handleCanvasSelectFile,
+        onSelectDock: handleSelectDock,
+        onSelectVehicle: handleSelectVehicle,
         onToolAction: onCanvasToolAction,
       }
     : null;
@@ -1247,12 +1482,7 @@ export function App() {
     <div className="relative h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
       {effectiveBundle && sharedCanvasProps ? (
         viewMode === "2d" ? (
-          <CityCanvas2D
-            {...sharedCanvasProps}
-            imports={effectiveBundle.imports}
-            addedFiles={addedFiles}
-            removedLots={removedLots}
-          />
+          <CityCanvas2D {...sharedCanvasProps} addedFiles={addedFiles} removedLots={removedLots} />
         ) : (
           <Suspense
             fallback={
@@ -1407,12 +1637,19 @@ export function App() {
             </div>
 
             {(activeToolMeta ||
-              (appMode === "play" &&
-                simState.activeDisaster &&
-                !simState.activeDisaster.resolved) ||
+              visitNav.history.length >= 2 ||
+              (simState.activeDisaster && !simState.activeDisaster.resolved) ||
               loadingMsg ||
               toastMsg) && (
               <div className="flex flex-col items-center gap-1.5">
+                {visitNav.history.length >= 2 && (
+                  <JourneyBreadcrumbs
+                    history={visitNav.history}
+                    currentIndex={visitNav.index}
+                    onNavigateIndex={handleNavigateHistory}
+                  />
+                )}
+
                 {activeToolMeta && ActiveToolIcon && activeTool !== "inspect" && (
                   <div
                     data-testid="active-tool-chip"
@@ -1442,30 +1679,31 @@ export function App() {
                   </div>
                 )}
 
-                {appMode === "play" &&
-                  simState.activeDisaster &&
-                  !simState.activeDisaster.resolved && (
-                    <div
-                      data-testid="active-disaster-banner"
-                      className="sim-panel pointer-events-auto flex items-center justify-between gap-3 rounded-xl border-rose-500/45 bg-rose-950/75 px-3.5 py-1.5 text-xs text-rose-100"
-                    >
-                      <div className="flex items-center gap-2">
-                        <ShieldAlert className="h-4 w-4 animate-pulse text-rose-400" />
-                        <span className="font-bold">{simState.activeDisaster.title}:</span>
-                        <span className="text-rose-200">{simState.activeDisaster.detail}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sim.clearDisaster();
-                          syncSimHud(true);
-                        }}
-                        className="rounded-lg bg-rose-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-500/50"
-                      >
-                        Resolve
-                      </button>
+                {simState.activeDisaster && !simState.activeDisaster.resolved && (
+                  <div
+                    data-testid="active-disaster-banner"
+                    className="sim-panel pointer-events-auto flex items-center justify-between gap-3 rounded-xl border-rose-500/45 bg-rose-950/75 px-3.5 py-1.5 text-xs text-rose-100"
+                  >
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="h-4 w-4 animate-pulse text-rose-400" />
+                      <span className="font-bold">{simState.activeDisaster.title}:</span>
+                      <span className="text-rose-200">{simState.activeDisaster.detail}</span>
                     </div>
-                  )}
+                    <button
+                      type="button"
+                      data-testid="restore-power-btn"
+                      onClick={() => {
+                        sim.clearDisaster();
+                        syncSimHud(true);
+                      }}
+                      className="rounded-lg bg-rose-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-500/50"
+                    >
+                      {simState.activeDisaster.kind === "power_outage"
+                        ? "Restore Power"
+                        : "Resolve"}
+                    </button>
+                  </div>
+                )}
 
                 {loadingMsg && (
                   <div className="sim-panel pointer-events-auto flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs text-sky-200">
@@ -1535,75 +1773,113 @@ export function App() {
                 />
               )}
 
-              {tourActive && (
-                <OnboardingTour
-                  stops={tourStops}
-                  stepIndex={tourStep}
-                  autoPlaying={tourAutoPlay}
-                  onSelectStep={handleSelectTourStep}
-                  onToggleAuto={() => setTourAutoPlay((a) => !a)}
-                  onClose={() => setTourActive(false)}
-                  className="relative z-20 self-end"
-                />
+              {(tourActive || selectedVehicle) && (
+                <div className="flex flex-col items-start justify-end gap-2 self-end">
+                  {selectedVehicle && (
+                    <CommuterTripCard
+                      vehicle={selectedVehicle}
+                      isFollowing={followVehicleId === selectedVehicle.id}
+                      onFocusFile={handleFocusFile}
+                      onToggleFollow={() => {
+                        if (followVehicleId === selectedVehicle.id) {
+                          cameraStore.setState({ followVehicleId: null });
+                        } else {
+                          cameraStore.applyPreset(4, { vehicleId: selectedVehicle.id });
+                        }
+                      }}
+                      onClose={() => {
+                        if (followVehicleId === selectedVehicle.id) {
+                          cameraStore.setState({ followVehicleId: null });
+                        }
+                        setSelectedVehicle(null);
+                      }}
+                    />
+                  )}
+                  {tourActive && (
+                    <OnboardingTour
+                      stops={tourStops}
+                      stepIndex={tourStep}
+                      autoPlaying={tourAutoPlay}
+                      onSelectStep={handleSelectTourStep}
+                      onToggleAuto={() => setTourAutoPlay((a) => !a)}
+                      onClose={() => setTourActive(false)}
+                      className="relative z-20 self-start"
+                    />
+                  )}
+                </div>
               )}
             </div>
 
-            <InspectorDrawer
-              file={selectedFileMetric}
-              district={selectedDistrict}
-              outgoingImports={selectedOutgoingImports}
-              blastRadius={blastRadius}
-              diagnostics={fileDiagnostics}
-              history={fileHistory}
-              annotations={annotations}
-              isStaticMode={isStaticMode}
-              llmEnabled={llmEnabled}
-              liveDescription={
-                selectedDetailCacheKey ? (liveDetailsMap[selectedDetailCacheKey] ?? null) : null
-              }
-              detailsLoading={
-                selectedDetailCacheKey !== null && detailsLoadingKey === selectedDetailCacheKey
-              }
-              sourcePayload={
-                selectedDetailCacheKey ? (sourceCache[selectedDetailCacheKey] ?? null) : null
-              }
-              sourceLoading={
-                selectedDetailCacheKey !== null && sourceLoadingKey === selectedDetailCacheKey
-              }
-              sourceError={
-                selectedDetailCacheKey ? (sourceErrorMap[selectedDetailCacheKey] ?? null) : null
-              }
-              onRequestLiveDetails={handleRequestLiveDetails}
-              onRequestSourceCode={handleRequestSourceCode}
-              onRequestFixDiff={async (fpath) => {
-                if (!activeRepo) {
-                  return {
-                    file_path: fpath,
-                    linter: "none",
-                    has_changes: false,
-                    diff: "",
-                    message: "No repository active",
-                  };
+            {selectedFileMetric ? (
+              <InspectorDrawer
+                file={selectedFileMetric}
+                district={selectedDistrict}
+                outgoingImports={selectedOutgoingImports}
+                blastRadius={blastRadius}
+                diagnostics={fileDiagnostics}
+                history={fileHistory}
+                annotations={annotations}
+                isStaticMode={isStaticMode}
+                llmEnabled={llmEnabled}
+                liveDescription={
+                  selectedDetailCacheKey ? (liveDetailsMap[selectedDetailCacheKey] ?? null) : null
                 }
-                return client.fetchFixDiff(activeRepo.owner, activeRepo.repo, fpath);
-              }}
-              onAddAnnotation={async (payload) => {
-                if (!activeRepo) return;
-                const created = await client.postAnnotation(
-                  activeRepo.owner,
-                  activeRepo.repo,
-                  payload,
-                );
-                setAnnotations((prev) => [created, ...prev]);
-              }}
-              onSelectFile={handleFocusFile}
-              jumpLineRequest={jumpLineRequest}
-              onClose={() => {
-                setTourAutoPlay(false);
-                setSelectedFile(null);
-              }}
-              className="max-h-full shrink-0 self-start"
-            />
+                detailsLoading={
+                  selectedDetailCacheKey !== null && detailsLoadingKey === selectedDetailCacheKey
+                }
+                sourcePayload={
+                  selectedDetailCacheKey ? (sourceCache[selectedDetailCacheKey] ?? null) : null
+                }
+                sourceLoading={
+                  selectedDetailCacheKey !== null && sourceLoadingKey === selectedDetailCacheKey
+                }
+                sourceError={
+                  selectedDetailCacheKey ? (sourceErrorMap[selectedDetailCacheKey] ?? null) : null
+                }
+                onRequestLiveDetails={handleRequestLiveDetails}
+                onRequestSourceCode={handleRequestSourceCode}
+                onRequestFixDiff={async (fpath) => {
+                  if (!activeRepo) {
+                    return {
+                      file_path: fpath,
+                      linter: "none",
+                      has_changes: false,
+                      diff: "",
+                      message: "No repository active",
+                    };
+                  }
+                  return client.fetchFixDiff(activeRepo.owner, activeRepo.repo, fpath);
+                }}
+                onAddAnnotation={async (payload) => {
+                  if (!activeRepo) return;
+                  const created = await client.postAnnotation(
+                    activeRepo.owner,
+                    activeRepo.repo,
+                    payload,
+                  );
+                  setAnnotations((prev) => [created, ...prev]);
+                }}
+                onSelectFile={handleFocusFile}
+                onTraceFlow={handleTraceFlow}
+                onCutPower={handleCutPowerWave}
+                outageActive={hasActiveOutage}
+                jumpLineRequest={jumpLineRequest}
+                onClose={() => {
+                  setTourAutoPlay(false);
+                  setSelectedFile(null);
+                }}
+                className="max-h-full shrink-0 self-start"
+              />
+            ) : selectedDock ? (
+              <SupplyDockCard
+                dep={selectedDock.dep}
+                consumers={dockConsumerFiles}
+                onSelectFile={handleFocusFile}
+                onDispatchCargo={handleDispatchDockCargo}
+                onClose={() => setSelectedDock(null)}
+                className="max-h-full shrink-0 self-start"
+              />
+            ) : null}
           </div>
 
           {bundle && snapshots.length > 0 ? (

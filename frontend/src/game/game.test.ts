@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { CityDataClient, CitySnapshotBundle } from "../data/cityDataClient";
 import type { BuildingArchetype, District, FileMetric, ZoneType } from "../types/city";
 import { evaluateAdvisorMissions } from "./missions";
-import { buildRoadGraph, detectImportCycles, findStreetPath } from "./roadGraph";
+import {
+  buildRoadGraph,
+  computeSelectedStreetRoutes,
+  detectImportCycles,
+  findStreetPath,
+} from "./roadGraph";
 import {
   type SandboxActionRecord,
   appendSandboxAction,
@@ -390,5 +395,54 @@ describe("CodeCity simulation & Mayor sandbox", () => {
     expect(engine.getSnapshot().tick).toBe(45);
     expect(engine.getSnapshot().sprintNumber).toBe(2);
     expect(engine.getSnapshot().velocityTreasury).not.toBe(first.velocityTreasury);
+  });
+
+  test("Phase 2 trace flow shuttle, dock cargo, street routes, and hop-by-hop outage wave", () => {
+    const bundle = makeTestBundle();
+    const engine = new CitySimulationEngine();
+
+    const graph = buildRoadGraph(bundle.districts, bundle.files, bundle.imports);
+    const routes = computeSelectedStreetRoutes(
+      graph,
+      bundle.files,
+      bundle.imports,
+      "api/routes.py",
+      null,
+      new Set(),
+    );
+    expect(routes.length).toBe(1);
+    expect(routes[0].kind).toBe("dependency");
+    expect(routes[0].waypoints.length).toBeGreaterThanOrEqual(2);
+
+    const trace = engine.dispatchTraceFlow("api/routes.py", bundle);
+    expect(trace).not.toBeNull();
+    expect(trace!.routeFiles).toContain("api/routes.py");
+    expect(trace!.routeFiles).toContain("core/hub.py");
+    const veh = engine.getVehicleById(trace!.vehicleId);
+    expect(veh?.isExpress).toBe(true);
+    expect(veh?.routeFiles).toEqual(trace!.routeFiles);
+
+    engine.triggerPowerOutageWave(
+      "db/store.py",
+      [
+        { file_path: "core/hub.py", hop_distance: 1 },
+        { file_path: "api/routes.py", hop_distance: 2 },
+      ],
+      new Set(),
+      bundle,
+    );
+    expect(engine.hasActiveOutageWave()).toBe(true);
+    expect(engine.getSnapshot().blackoutFiles.has("db/store.py")).toBe(true);
+    expect(engine.getSnapshot().blackoutFiles.has("api/routes.py")).toBe(false);
+
+    for (let i = 0; i < 6; i++) {
+      engine.stepAmbient(bundle);
+    }
+    expect(engine.getSnapshot().blackoutFiles.has("core/hub.py")).toBe(true);
+    expect(engine.getSnapshot().blackoutFiles.has("api/routes.py")).toBe(true);
+    expect(engine.hasActiveOutageWave()).toBe(false);
+
+    engine.clearDisaster();
+    expect(engine.getSnapshot().blackoutFiles.size).toBe(0);
   });
 });
