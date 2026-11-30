@@ -32,6 +32,7 @@ import {
   ZONE_PALETTES,
   buildImpactedHopMap,
   canvasCursorClass,
+  interpolateVehiclePosition,
   isAmbientVehicle,
   isAnalyticalDataMap,
   resolveVehicleColor,
@@ -48,6 +49,7 @@ import {
   isSharedPrimitive,
   lotOrientation,
 } from "./geometries3D";
+import type { CityTree, StreetSegment } from "./streetGrid";
 
 interface CityCanvas3DProps {
   districts: District[];
@@ -59,9 +61,12 @@ interface CityCanvas3DProps {
   blastRadius: BlastRadiusResult | null;
   activeTool?: string;
   showTraffic?: boolean;
+  ambientSleeping?: boolean;
   sim: CitySimulationEngine;
   plazas?: Array<{ x: number; z: number; w: number; d: number; kind: string }>;
   streetLines?: { xLines: number[]; zLines: number[] };
+  streetSegments?: StreetSegment[];
+  trees?: CityTree[];
   onSelectFile: (filePath: string | null) => void;
   onToolAction?: (file: FileMetric) => void;
 }
@@ -147,6 +152,41 @@ function districtPlateColor(zone: ZoneType, analytical: boolean): string {
   return ZONE_PALETTES[zone]?.ground ?? "#629450";
 }
 
+function createProceduralWindowTextures(): {
+  albedoMap: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} {
+  const makeTex = (emissiveOnly: boolean): THREE.CanvasTexture => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = emissiveOnly ? "#000000" : "#f4f6f8";
+      ctx.fillRect(0, 0, 64, 64);
+      const cols = 4;
+      const rows = 8;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const lit = (r * 7 + c * 13) % 5 !== 0;
+          if (emissiveOnly) {
+            ctx.fillStyle = lit ? "#ffffff" : "#222222";
+          } else {
+            ctx.fillStyle = lit ? "#cfd9e6" : "#b8c4d4";
+          }
+          ctx.fillRect(4 + c * 15, 2 + r * 8, 9, 4);
+        }
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+  return { albedoMap: makeTex(false), emissiveMap: makeTex(true) };
+}
+
 interface SceneHandle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -159,6 +199,9 @@ interface SceneHandle {
   selectedBox: HighlightBox;
   hoveredBox: HighlightBox;
   unitPlane: THREE.PlaneGeometry;
+  facadeAlbedoMap: THREE.CanvasTexture;
+  facadeEmissiveMap: THREE.CanvasTexture;
+  facadeMaterials: THREE.MeshLambertMaterial[];
   batches: BuildingBatch[];
   districtPlates: { mesh: THREE.InstancedMesh; zones: ZoneType[] } | null;
   applyAtmosphere: (tod: TimeOfDay) => void;
@@ -177,9 +220,12 @@ const CityCanvas3D = memo(function CityCanvas3D({
   blastRadius,
   activeTool = "inspect",
   showTraffic = false,
+  ambientSleeping = false,
   sim,
   plazas = [],
   streetLines,
+  streetSegments,
+  trees = [],
   onSelectFile,
   onToolAction,
 }: CityCanvas3DProps) {
@@ -371,6 +417,9 @@ const CityCanvas3D = memo(function CityCanvas3D({
       }
     };
 
+    const { albedoMap: facadeAlbedoMap, emissiveMap: facadeEmissiveMap } =
+      createProceduralWindowTextures();
+
     const handle: SceneHandle = {
       renderer,
       scene,
@@ -383,6 +432,9 @@ const CityCanvas3D = memo(function CityCanvas3D({
       selectedBox,
       hoveredBox,
       unitPlane,
+      facadeAlbedoMap,
+      facadeEmissiveMap,
+      facadeMaterials: [],
       batches: [],
       districtPlates: null,
       requestRender,
@@ -407,6 +459,11 @@ const CityCanvas3D = memo(function CityCanvas3D({
         hemi.intensity = isNight ? 0.58 : isGolden ? 0.85 : 0.95;
         hemi.color.set(isGolden ? "#ffd2a6" : isNight ? "#4b6fa3" : "#c2e2ff");
         hemi.groundColor.set(isNight ? "#1e2e3a" : isGolden ? "#6f7d54" : "#6e8f58");
+
+        const winIntensity = isNight ? 0.45 : isGolden ? 0.14 : 0;
+        for (const mat of handle.facadeMaterials) {
+          mat.emissiveIntensity = winIntensity;
+        }
       },
       updateBuildingColors() {
         const cur = latestRef.current;
@@ -448,28 +505,43 @@ const CityCanvas3D = memo(function CityCanvas3D({
           handle.updateBuildingColors();
         }
 
+        const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const alpha =
+          frame.lastAdvanceMs > 0
+            ? Math.min(1, Math.max(0, (nowMs - frame.lastAdvanceMs) / frame.stepIntervalMs))
+            : 1;
+
+        const prevVCount = vehiclesMesh.count;
+        const prevFCount = firesMesh.count;
+
         let vCount = 0;
         for (let i = 0; i < frame.vehicles.length && vCount < MAX_VEHICLES; i++) {
           const v = frame.vehicles[i];
-          if (!cur.showTraffic && isAmbientVehicle(v.type)) {
+          if (!cur.showTraffic && isAmbientVehicle(v.type) && !v.isExpress) {
             continue;
           }
           const isShip = v.type === "cargo_ship";
+          const pos = interpolateVehiclePosition(v, alpha);
           actorDummy.position.set(
-            v.x - WORLD_CENTER_X,
+            pos.x - WORLD_CENTER_X,
             isShip ? -0.15 : 0.14,
-            v.z - WORLD_CENTER_Z,
+            pos.z - WORLD_CENTER_Z,
           );
           actorDummy.rotation.set(0, -v.heading, 0);
           actorDummy.scale.set(isShip ? 2.4 : 0.85, isShip ? 0.85 : 0.6, isShip ? 1.3 : 1.0);
           actorDummy.updateMatrix();
           vehiclesMesh.setMatrixAt(vCount, actorDummy.matrix);
-          vehiclesMesh.setColorAt(vCount, actorColor.set(resolveVehicleColor(v)));
+          vehiclesMesh.setColorAt(
+            vCount,
+            actorColor.set(v.isExpress ? "#22d3ee" : resolveVehicleColor(v)),
+          );
           vCount++;
         }
         vehiclesMesh.count = vCount;
-        vehiclesMesh.instanceMatrix.needsUpdate = true;
-        if (vehiclesMesh.instanceColor) vehiclesMesh.instanceColor.needsUpdate = true;
+        if (vCount > 0 || prevVCount > 0) {
+          vehiclesMesh.instanceMatrix.needsUpdate = true;
+          if (vehiclesMesh.instanceColor) vehiclesMesh.instanceColor.needsUpdate = true;
+        }
 
         let fCount = 0;
         if (frame.fireFiles.size > 0) {
@@ -493,8 +565,12 @@ const CityCanvas3D = memo(function CityCanvas3D({
           }
         }
         firesMesh.count = fCount;
-        firesMesh.instanceMatrix.needsUpdate = true;
-        requestRender();
+        if (fCount > 0 || prevFCount > 0) {
+          firesMesh.instanceMatrix.needsUpdate = true;
+        }
+        if (vCount > 0 || prevVCount > 0 || fCount > 0 || prevFCount > 0) {
+          requestRender();
+        }
       },
     };
     handleRef.current = handle;
@@ -830,6 +906,8 @@ const CityCanvas3D = memo(function CityCanvas3D({
       (firesMesh.material as THREE.Material).dispose();
       unitBoxEdges.dispose();
       unitPlane.dispose();
+      facadeAlbedoMap.dispose();
+      facadeEmissiveMap.dispose();
       (selectedBox.edges.material as THREE.Material).dispose();
       (selectedBox.pad.material as THREE.Material).dispose();
       (hoveredBox.edges.material as THREE.Material).dispose();
@@ -840,7 +918,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
     };
   }, []);
 
-  // Instanced streets, district plates, sidewalks, and plazas
+  // Instanced streets, district plates, sidewalks, plazas, and trees
   useEffect(() => {
     const h = handleRef.current;
     if (!h) return;
@@ -851,9 +929,11 @@ const CityCanvas3D = memo(function CityCanvas3D({
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
 
+    const segs = streetSegments ?? [];
     const xLines = streetLines?.xLines ?? [];
     const zLines = streetLines?.zLines ?? [];
-    const roadCount = xLines.length + zLines.length + xLines.length * zLines.length;
+    const roadCount =
+      segs.length > 0 ? segs.length : xLines.length + zLines.length + xLines.length * zLines.length;
     if (roadCount > 0) {
       const roadMesh = new THREE.InstancedMesh(
         unitBox,
@@ -861,27 +941,45 @@ const CityCanvas3D = memo(function CityCanvas3D({
         roadCount,
       );
       let rIdx = 0;
-      for (const xl of xLines) {
-        dummy.position.set(xl - WORLD_CENTER_X, 0.095, 0);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(2.2, 0.03, 102);
-        dummy.updateMatrix();
-        roadMesh.setMatrixAt(rIdx++, dummy.matrix);
-      }
-      for (const zl of zLines) {
-        dummy.position.set(0, 0.098, zl - WORLD_CENTER_Z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(138, 0.03, 2.2);
-        dummy.updateMatrix();
-        roadMesh.setMatrixAt(rIdx++, dummy.matrix);
-      }
-      for (const xl of xLines) {
-        for (const zl of zLines) {
-          dummy.position.set(xl - WORLD_CENTER_X, 0.101, zl - WORLD_CENTER_Z);
+      if (segs.length > 0) {
+        for (const s of segs) {
+          const roadW = s.isAvenue ? 2.3 : 2.0;
+          const isHoriz = Math.abs(s.z0 - s.z1) < 1e-3;
+          const cx = (s.x0 + s.x1) * 0.5 - WORLD_CENTER_X;
+          const cz = (s.z0 + s.z1) * 0.5 - WORLD_CENTER_Z;
+          dummy.position.set(cx, isHoriz ? 0.098 : 0.095, cz);
           dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(2.3, 0.034, 2.3);
+          if (isHoriz) {
+            dummy.scale.set(Math.abs(s.x1 - s.x0) + roadW, 0.03, roadW);
+          } else {
+            dummy.scale.set(roadW, 0.03, Math.abs(s.z1 - s.z0) + roadW);
+          }
           dummy.updateMatrix();
           roadMesh.setMatrixAt(rIdx++, dummy.matrix);
+        }
+      } else {
+        for (const xl of xLines) {
+          dummy.position.set(xl - WORLD_CENTER_X, 0.095, 0);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(2.2, 0.03, 102);
+          dummy.updateMatrix();
+          roadMesh.setMatrixAt(rIdx++, dummy.matrix);
+        }
+        for (const zl of zLines) {
+          dummy.position.set(0, 0.098, zl - WORLD_CENTER_Z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(138, 0.03, 2.2);
+          dummy.updateMatrix();
+          roadMesh.setMatrixAt(rIdx++, dummy.matrix);
+        }
+        for (const xl of xLines) {
+          for (const zl of zLines) {
+            dummy.position.set(xl - WORLD_CENTER_X, 0.101, zl - WORLD_CENTER_Z);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(2.3, 0.034, 2.3);
+            dummy.updateMatrix();
+            roadMesh.setMatrixAt(rIdx++, dummy.matrix);
+          }
         }
       }
       roadMesh.instanceMatrix.needsUpdate = true;
@@ -941,11 +1039,34 @@ const CityCanvas3D = memo(function CityCanvas3D({
       h.districtsGroup.add(padsMesh);
     }
 
+    if (trees.length > 0) {
+      const treeGeom = new THREE.ConeGeometry(0.42, 1.35, 5);
+      treeGeom.translate(0, 0.82, 0);
+      const treeMesh = new THREE.InstancedMesh(
+        treeGeom,
+        new THREE.MeshLambertMaterial({ color: "#ffffff" }),
+        trees.length,
+      );
+      trees.forEach((tr, idx) => {
+        dummy.position.set(tr.x - WORLD_CENTER_X, 0.14, tr.z - WORLD_CENTER_Z);
+        dummy.rotation.set(0, tr.variant * 1.1, 0);
+        dummy.scale.set(tr.scale, tr.scale, tr.scale);
+        dummy.updateMatrix();
+        treeMesh.setMatrixAt(idx, dummy.matrix);
+        const greenHex = tr.variant === 0 ? "#3b8244" : tr.variant === 1 ? "#4c9550" : "#2e6f3e";
+        treeMesh.setColorAt(idx, color.set(greenHex));
+      });
+      treeMesh.instanceMatrix.needsUpdate = true;
+      if (treeMesh.instanceColor) treeMesh.instanceColor.needsUpdate = true;
+      treeMesh.computeBoundingSphere();
+      h.districtsGroup.add(treeMesh);
+    }
+
     if (roadCount === 0 && totalPadCount === 0) {
       unitBox.dispose();
     }
     h.requestRender();
-  }, [districts, plazas, streetLines]);
+  }, [districts, plazas, streetLines, streetSegments, trees]);
 
   useEffect(() => {
     const h = handleRef.current;
@@ -968,12 +1089,14 @@ const CityCanvas3D = memo(function CityCanvas3D({
     const h = handleRef.current;
     if (!h) return;
     clearGroup(h.docksGroup);
-    const directDeps = deps.filter((d) => d.is_direct).slice(0, 8);
+    const directDeps = deps.filter((d) => d.is_direct).slice(0, 10);
     if (directDeps.length === 0) {
       h.requestRender();
       return;
     }
 
+    const stride = directDeps.length > 8 ? 13 : 16;
+    const startX = directDeps.length > 8 ? 6 : 10;
     const pierGeom = new THREE.BoxGeometry(8.8, 0.3, 4.8);
     const shedGeom = new THREE.BoxGeometry(2.6, 0.85, 1.8);
     const shipGeom = new THREE.BoxGeometry(6.2, 0.9, 2.1);
@@ -988,7 +1111,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
     const dummy = new THREE.Object3D();
 
     directDeps.forEach((_, idx) => {
-      const dx = 10 + idx * 16 + 5.5 - WORLD_CENTER_X;
+      const dx = startX + idx * stride + 5.5 - WORLD_CENTER_X;
       dummy.position.set(dx, -0.02, 56.8);
       dummy.updateMatrix();
       pierMesh.setMatrixAt(idx, dummy.matrix);
@@ -1012,18 +1135,20 @@ const CityCanvas3D = memo(function CityCanvas3D({
     h.requestRender();
   }, [deps]);
 
-  // Instanced primitive building blocks batched by primitive shape & lit/beacon role
+  // Instanced primitive building blocks + single ground-shadow batch (no shadowMap overhead)
   useEffect(() => {
     const h = handleRef.current;
     if (!h) return;
     clearGroup(h.buildingsGroup, isSharedPrimitive);
     h.batches = [];
+    h.facadeMaterials = [];
 
     const grouped = new Map<
       string,
       {
         shape: BuildingBlockPart["shape"];
         isBeacon: boolean;
+        isFacade: boolean;
         entries: Array<{
           file: FileMetric;
           part: BuildingBlockPart;
@@ -1033,15 +1158,20 @@ const CityCanvas3D = memo(function CityCanvas3D({
       }
     >();
 
+    const shadowEntries: Array<ReturnType<typeof buildingFootprint3D>> = [];
     for (const f of files) {
       const fp = buildingFootprint3D(f);
+      if (f.building_archetype !== "park_stadium") {
+        shadowEntries.push(fp);
+      }
       const ori = lotOrientation(f, fp.bw, fp.bd);
       for (const part of getBlockPartsForFile(f)) {
         const isBeacon = part.role === "beacon";
-        const key = `${part.shape}|${isBeacon ? "beacon" : "lit"}`;
+        const isFacade = part.shape === "box" && part.role === "main";
+        const key = `${part.shape}|${isBeacon ? "beacon" : isFacade ? "facade" : "lit"}`;
         let group = grouped.get(key);
         if (!group) {
-          group = { shape: part.shape, isBeacon, entries: [] };
+          group = { shape: part.shape, isBeacon, isFacade, entries: [] };
           grouped.set(key, group);
         }
         group.entries.push({ file: f, part, fp, ori });
@@ -1049,11 +1179,53 @@ const CityCanvas3D = memo(function CityCanvas3D({
     }
 
     const dummy = new THREE.Object3D();
-    for (const { shape, isBeacon, entries } of grouped.values()) {
+    if (shadowEntries.length > 0) {
+      const shadowGeom = new THREE.PlaneGeometry(1, 1);
+      shadowGeom.rotateX(-Math.PI * 0.5);
+      const shadowMesh = new THREE.InstancedMesh(
+        shadowGeom,
+        new THREE.MeshBasicMaterial({
+          color: "#0b192c",
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false,
+        }),
+        shadowEntries.length,
+      );
+      shadowEntries.forEach((fp, idx) => {
+        const shX = Math.min(2.6, fp.h * 0.16);
+        const shZ = Math.min(1.8, fp.h * 0.11);
+        dummy.position.set(fp.cx + shX * 0.45, 0.14, fp.cz + shZ * 0.45);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(fp.bw + shX * 0.65, 1, fp.bd + shZ * 0.65);
+        dummy.updateMatrix();
+        shadowMesh.setMatrixAt(idx, dummy.matrix);
+      });
+      shadowMesh.instanceMatrix.needsUpdate = true;
+      shadowMesh.computeBoundingSphere();
+      h.buildingsGroup.add(shadowMesh);
+    }
+
+    const curTod = cameraStore.getState().timeOfDay;
+    const winIntensity = curTod === "night" ? 0.45 : curTod === "golden" ? 0.14 : 0;
+    for (const { shape, isBeacon, isFacade, entries } of grouped.values()) {
       const geom = getPrimitiveGeometry(shape);
-      const material = isBeacon
-        ? new THREE.MeshBasicMaterial({ color: "#ffffff" })
-        : new THREE.MeshLambertMaterial({ color: "#ffffff" });
+      let material: THREE.Material;
+      if (isBeacon) {
+        material = new THREE.MeshBasicMaterial({ color: "#ffffff" });
+      } else if (isFacade) {
+        const fMat = new THREE.MeshLambertMaterial({
+          color: "#ffffff",
+          map: h.facadeAlbedoMap,
+          emissive: new THREE.Color("#fde68a"),
+          emissiveMap: h.facadeEmissiveMap,
+          emissiveIntensity: winIntensity,
+        });
+        h.facadeMaterials.push(fMat);
+        material = fMat;
+      } else {
+        material = new THREE.MeshLambertMaterial({ color: "#ffffff" });
+      }
       const mesh = new THREE.InstancedMesh(geom, material, entries.length);
 
       entries.forEach(({ part, fp, ori }, idx) => {
@@ -1104,6 +1276,18 @@ const CityCanvas3D = memo(function CityCanvas3D({
       handleRef.current?.updateDynamicActors();
     });
   }, [sim]);
+
+  // Smooth ~25 FPS interpolation tick in 3D only when traffic is active & awake (0 idle RAF otherwise)
+  useEffect(() => {
+    if (!showTraffic || ambientSleeping) return;
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (sim.getRenderFrame().vehicles.length > 0) {
+        handleRef.current?.updateDynamicActors();
+      }
+    }, 40);
+    return () => clearInterval(timer);
+  }, [ambientSleeping, showTraffic, sim]);
 
   // Dashed co-change fault arcs (only when building selected or blast radius active)
   useEffect(() => {

@@ -33,6 +33,7 @@ import {
   renderStaticCityLayer,
   screenToWorldGround,
 } from "./isoRenderer2D";
+import type { CityTree, StreetSegment } from "./streetGrid";
 
 interface CityCanvas2DProps {
   districts: District[];
@@ -46,9 +47,12 @@ interface CityCanvas2DProps {
   addedFiles: Set<string>;
   removedLots: GhostLot[];
   showTraffic: boolean;
+  ambientSleeping?: boolean;
   sim: CitySimulationEngine;
   plazas?: Array<{ x: number; z: number; w: number; d: number; kind: string }>;
   streetLines?: { xLines: number[]; zLines: number[] };
+  streetSegments?: StreetSegment[];
+  trees?: CityTree[];
   activeTool?: string;
   onSelectFile: (filePath: string | null) => void;
   onToolAction?: (file: FileMetric) => void;
@@ -66,9 +70,12 @@ export const CityCanvas2D = memo(function CityCanvas2D({
   addedFiles,
   removedLots,
   showTraffic,
+  ambientSleeping = false,
   sim,
   plazas = [],
   streetLines,
+  streetSegments,
+  trees = [],
   activeTool = "inspect",
   onSelectFile,
   onToolAction,
@@ -141,9 +148,12 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     addedFiles,
     removedLots,
     showTraffic,
+    ambientSleeping,
     sim,
     plazas,
     streetLines,
+    streetSegments,
+    trees,
     hoveredFile: null as string | null,
   });
   propsRef.current = {
@@ -158,9 +168,12 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     addedFiles,
     removedLots,
     showTraffic,
+    ambientSleeping,
     sim,
     plazas,
     streetLines,
+    streetSegments,
+    trees,
     hoveredFile: hoveredHit?.file.file_path ?? null,
   };
 
@@ -259,6 +272,8 @@ export const CityCanvas2D = memo(function CityCanvas2D({
             simFrame.blackoutFiles,
             cur.plazas,
             cur.streetLines,
+            cur.streetSegments,
+            cur.trees,
           ];
           const prevDeps = staticDepsRef.current;
           const staticDirty = !prevDeps || nextStaticDeps.some((val, idx) => val !== prevDeps[idx]);
@@ -287,11 +302,18 @@ export const CityCanvas2D = memo(function CityCanvas2D({
                 blackoutFiles: simFrame.blackoutFiles,
                 plazas: cur.plazas,
                 streetLines: cur.streetLines,
+                streetSegments: cur.streetSegments,
+                trees: cur.trees,
               });
               sCtx.restore();
               staticDepsRef.current = nextStaticDeps;
             }
           }
+
+          const interpAlpha =
+            simFrame.lastAdvanceMs > 0
+              ? Math.min(1, Math.max(0, (now - simFrame.lastAdvanceMs) / simFrame.stepIntervalMs))
+              : 1;
 
           const ctx = canvas.getContext("2d");
           if (ctx) {
@@ -306,6 +328,9 @@ export const CityCanvas2D = memo(function CityCanvas2D({
               height: h,
               camera: cam2d,
               timeSec: (now - startMs) / 1000,
+              timeOfDay: latestCam.timeOfDay,
+              interpAlpha,
+              followedVehicleId: latestCam.followVehicleId,
               files: cur.files,
               imports: cur.imports,
               showTraffic: cur.showTraffic,
@@ -317,9 +342,12 @@ export const CityCanvas2D = memo(function CityCanvas2D({
           }
 
           const hasFires = simFrame.fireFiles.size > 0;
-          const hasPulseFallback =
-            cur.showTraffic && cur.imports.length > 0 && simFrame.vehicles.length === 0;
-          needsOverlayTick = hasFires || hasPulseFallback;
+          const hasPopups = simFrame.floatingPopups.length > 0;
+          const hasActiveTraffic =
+            cur.showTraffic &&
+            !cur.ambientSleeping &&
+            (simFrame.vehicles.length > 0 || cur.imports.length > 0);
+          needsOverlayTick = hasFires || hasPopups || hasActiveTraffic;
         }
       }
 
@@ -329,7 +357,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
         throttleTimer = setTimeout(() => {
           throttleTimer = null;
           scheduleFrame();
-        }, 66);
+        }, 40);
       }
     };
 
@@ -359,6 +387,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     requestRenderRef.current();
   }, [
     addedFiles,
+    ambientSleeping,
     blastRadius,
     cochanges,
     dataMap,
@@ -372,6 +401,8 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     selectedFile,
     showTraffic,
     streetLines,
+    streetSegments,
+    trees,
   ]);
 
   useEffect(() => {

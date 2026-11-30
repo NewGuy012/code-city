@@ -19,6 +19,7 @@ import {
   ZONE_PALETTES,
   buildingPalette,
   canvasCursorClass,
+  interpolateVehiclePosition,
   isAnalyticalDataMap,
   selectFaultLines,
 } from "./cityTheme";
@@ -36,6 +37,7 @@ import {
   worldToIso,
   worldToScreen,
 } from "./isoRenderer2D";
+import { deriveStreetLinesAndPlazas } from "./streetGrid";
 
 describe("isoRenderer2D projection", () => {
   test("worldToScreen and screenToWorldGround invert cleanly across compass rotations and pitches", () => {
@@ -351,5 +353,34 @@ describe("isoRenderer2D projection", () => {
     expect(getPrimitiveGeometry("box")).toBe(box);
     expect(isSharedPrimitive(box)).toBe(true);
     expect(getPrimitiveGeometry("dome").getAttribute("position").count).toBeGreaterThan(0);
+
+    // Pruned street segments, trees, and right-hand vehicle lane interpolation
+    const grid = deriveStreetLinesAndPlazas(
+      [
+        {
+          snapshot_idx: 0,
+          district_path: "src/app",
+          display_name: "src/app",
+          zone_type: "downtown_core",
+          bounds_x: 16,
+          bounds_z: 16,
+          bounds_w: 36,
+          bounds_d: 36,
+          file_count: 3,
+          avg_health: 90,
+          summary_blurb: "",
+        },
+      ],
+      [fullFile],
+    );
+    expect(grid.segments.length).toBeGreaterThan(0);
+    expect(grid.trees.length).toBeGreaterThan(0);
+
+    const interp = interpolateVehiclePosition(
+      { type: "request_car", prevX: 10, prevZ: 20, x: 20, z: 20, heading: 0 },
+      0.5,
+    );
+    expect(interp.x).toBeLessThan(15);
+    expect(interp.z).toBeCloseTo(20, 5);
   });
 });

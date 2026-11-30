@@ -7,6 +7,7 @@ import type { GhostLot } from "./city/isoRenderer2D";
 import { deriveStreetLinesAndPlazas } from "./city/streetGrid";
 import { AdvisorCouncilModal } from "./components/AdvisorCouncilModal";
 import { CameraControlsHUD } from "./components/CameraControlsHUD";
+import { CitySearchModal, type CitySearchSelection } from "./components/CitySearchModal";
 import { DataMapBar } from "./components/DataMapBar";
 import { DisastersMenu } from "./components/DisastersMenu";
 import { EconomyBar } from "./components/EconomyBar";
@@ -72,6 +73,13 @@ function parquetBaseUrl(owner: string, repo: string): string {
   return `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/parquet`;
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+const IDLE_SLEEP_MS = 45_000;
+
 export function App() {
   const clientRef = useRef<CityDataClient | null>(null);
   if (!clientRef.current) {
@@ -118,10 +126,19 @@ export function App() {
   const [dataMap, setDataMap] = useState<DataMapMode>("living");
   const [viewMode, setViewMode] = useState<"2d" | "3d">("2d");
   const [appMode, setAppMode] = useState<AppMode>("explore");
-  const [showTraffic, setShowTraffic] = useState(false);
+  const [showTraffic, setShowTraffic] = useState(() => !prefersReducedMotion());
   const showTrafficRef = useRef(showTraffic);
   showTrafficRef.current = showTraffic;
+  const [ambientSleeping, setAmbientSleeping] = useState(false);
+  const lastActivityMsRef = useRef<number>(Date.now());
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [jumpLineRequest, setJumpLineRequest] = useState<{
+    filePath: string;
+    line: number;
+    seq: number;
+  } | null>(null);
+  const jumpSeqRef = useRef(1);
 
   const [activeTool, setActiveTool] = useState<MayorToolId>("inspect");
   const [sandboxActions, setSandboxActions] = useState<SandboxActionRecord[]>([]);
@@ -238,11 +255,35 @@ export function App() {
     };
   }, [sim]);
 
+  // Idle auto-sleep: wake immediately on any pointer, wheel, or key activity
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let lastTouch = 0;
+    const wake = () => {
+      const now = Date.now();
+      if (now - lastTouch < 250) return;
+      lastTouch = now;
+      lastActivityMsRef.current = now;
+      setAmbientSleeping((cur) => (cur ? false : cur));
+    };
+    const opts: AddEventListenerOptions = { passive: true, capture: true };
+    window.addEventListener("pointerdown", wake, opts);
+    window.addEventListener("pointermove", wake, opts);
+    window.addEventListener("wheel", wake, opts);
+    window.addEventListener("keydown", wake, opts);
+    return () => {
+      window.removeEventListener("pointerdown", wake, opts);
+      window.removeEventListener("pointermove", wake, opts);
+      window.removeEventListener("wheel", wake, opts);
+      window.removeEventListener("keydown", wake, opts);
+    };
+  }, []);
+
   // 10Hz traffic & city-health simulation loop (zero React re-renders in Explore mode)
   useEffect(() => {
     if (!effectiveBundle) return;
     const ambientOnly = appMode === "explore";
-    if (ambientOnly && !showTraffic) return;
+    if (ambientOnly && (!showTraffic || ambientSleeping)) return;
     if (ambientOnly) {
       sim.stepAmbient(effectiveBundle);
     } else {
@@ -251,6 +292,10 @@ export function App() {
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       if (ambientOnly) {
+        if (Date.now() - lastActivityMsRef.current > IDLE_SLEEP_MS) {
+          setAmbientSleeping(true);
+          return;
+        }
         sim.stepAmbient(effectiveBundle);
         return;
       }
@@ -263,7 +308,7 @@ export function App() {
       syncSimHud(false, next);
     }, 100);
     return () => clearInterval(timer);
-  }, [appMode, effectiveBundle, showTraffic, sim, syncSimHud]);
+  }, [ambientSleeping, appMode, effectiveBundle, showTraffic, sim, syncSimHud]);
 
   const [blastRadius, setBlastRadius] = useState<BlastRadiusResult | null>(null);
   const [fileDiagnostics, setFileDiagnostics] = useState<LintDiagnostic[]>([]);
@@ -396,6 +441,13 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setOpenPopover(null);
+        setSearchOpen((v) => !v);
+        return;
+      }
+
       if (e.key === "Escape") {
         if (openPopover !== null) {
           setOpenPopover(null);
@@ -417,6 +469,12 @@ export function App() {
       }
 
       if (isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "/" && !e.repeat) {
+        e.preventDefault();
+        setOpenPopover(null);
+        setSearchOpen(true);
+        return;
+      }
       const key = e.key.toLowerCase();
       if (key === "h" && !e.repeat) {
         setZenMode((v) => !v);
@@ -789,7 +847,7 @@ export function App() {
   );
 
   const streetGrid = useMemo(() => {
-    if (!effectiveBundle) return { xLines: [], zLines: [], plazas: [] };
+    if (!effectiveBundle) return { xLines: [], zLines: [], segments: [], plazas: [], trees: [] };
     return deriveStreetLinesAndPlazas(effectiveBundle.districts, effectiveBundle.files);
   }, [effectiveBundle]);
 
@@ -799,6 +857,37 @@ export function App() {
       if (f) flyToLot(f);
     },
     [effectiveBundle, flyToLot],
+  );
+
+  const handleSearchSelection = useCallback(
+    (sel: CitySearchSelection) => {
+      if (!effectiveBundle) return;
+      if (sel.type === "district") {
+        handleFocusDistrict(sel.districtPath);
+      } else if (sel.type === "file") {
+        handleFocusFile(sel.filePath);
+      } else if (sel.type === "symbol") {
+        handleFocusFile(sel.filePath);
+        setJumpLineRequest({ filePath: sel.filePath, line: sel.line, seq: ++jumpSeqRef.current });
+      } else if (sel.type === "package") {
+        const directIdx = effectiveBundle.deps
+          .filter((d) => d.is_direct)
+          .slice(0, 10)
+          .findIndex((d) => d.package_name === sel.packageName);
+        if (directIdx >= 0) {
+          const stride = effectiveBundle.deps.filter((d) => d.is_direct).length > 8 ? 13 : 16;
+          const startX = effectiveBundle.deps.filter((d) => d.is_direct).length > 8 ? 6 : 10;
+          cameraStore.flyTo({
+            targetX: startX + directIdx * stride + 5,
+            targetZ: 106,
+            zoom: 1.45,
+            durationMs: 480,
+          });
+        }
+        setToastMsg(`Supply Dock: ${sel.packageName}`);
+      }
+    },
+    [effectiveBundle, handleFocusDistrict, handleFocusFile],
   );
 
   useEffect(() => {
@@ -1142,9 +1231,12 @@ export function App() {
         selectedFile,
         blastRadius,
         showTraffic,
+        ambientSleeping,
         sim,
         plazas: streetGrid.plazas,
         streetLines: streetGrid,
+        streetSegments: streetGrid.segments,
+        trees: streetGrid.trees,
         activeTool,
         onSelectFile: handleCanvasSelectFile,
         onToolAction: onCanvasToolAction,
@@ -1291,6 +1383,10 @@ export function App() {
                     openPopover={openPopover}
                     onTogglePopover={togglePopover}
                     onClosePopover={closePopover}
+                    onOpenSearch={() => {
+                      closePopover();
+                      setSearchOpen(true);
+                    }}
                     onOpenHealthModal={handleOpenHealthModal}
                     onOpenWelcome={() => setWelcomeModalOpen(true)}
                     onStartTour={handleStartTour}
@@ -1501,6 +1597,7 @@ export function App() {
                 setAnnotations((prev) => [created, ...prev]);
               }}
               onSelectFile={handleFocusFile}
+              jumpLineRequest={jumpLineRequest}
               onClose={() => {
                 setTourAutoPlay(false);
                 setSelectedFile(null);
@@ -1570,6 +1667,13 @@ export function App() {
           onFocusFile={handleFocusFile}
           onStartTour={handleStartTour}
           onClose={handleDismissWelcome}
+        />
+
+        <CitySearchModal
+          open={searchOpen}
+          bundle={effectiveBundle}
+          onSelect={handleSearchSelection}
+          onClose={() => setSearchOpen(false)}
         />
 
         <HealthCardModal

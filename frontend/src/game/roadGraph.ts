@@ -32,82 +32,103 @@ export function buildRoadGraph(
   files: FileMetric[],
   imports: FileImport[],
 ): RoadGraph {
-  const { xLines, zLines } = deriveStreetLinesAndPlazas(districts, files);
+  const { xLines, zLines, segments } = deriveStreetLinesAndPlazas(districts, files);
   const safeX = xLines.length >= 2 ? xLines : [1.2, 70, 138.8];
-  const safeZ = zLines.length >= 2 ? zLines : [1.2, 52, 102.8];
+  const safeZ = zLines.length >= 2 ? zLines : [1.2, 52, 102.0];
 
   const nodes: RoadNode[] = [];
   const nodeById = new Map<string, RoadNode>();
-  const grid: RoadNode[][] = [];
+  const coordToNodeId = new Map<string, string>();
   const harborNodeIds: string[] = [];
+  const maxZ = safeZ[safeZ.length - 1];
 
-  for (let zi = 0; zi < safeZ.length; zi++) {
-    const row: RoadNode[] = [];
-    for (let xi = 0; xi < safeX.length; xi++) {
-      const isHarbor = zi === safeZ.length - 1;
-      const node: RoadNode = {
-        id: `n_${xi}_${zi}`,
-        x: safeX[xi],
-        z: safeZ[zi],
-        bottleneckWeight: 0,
-      };
-      nodes.push(node);
-      nodeById.set(node.id, node);
-      row.push(node);
-      if (isHarbor) harborNodeIds.push(node.id);
+  const getOrCreateNode = (x: number, z: number): RoadNode => {
+    const key = `${x.toFixed(2)},${z.toFixed(2)}`;
+    const existingId = coordToNodeId.get(key);
+    if (existingId) return nodeById.get(existingId)!;
+    const id = `n_${nodes.length}`;
+    const node: RoadNode = { id, x, z, bottleneckWeight: 0 };
+    nodes.push(node);
+    nodeById.set(id, node);
+    coordToNodeId.set(key, id);
+    if (Math.abs(z - maxZ) < 1.5) {
+      harborNodeIds.push(id);
     }
-    grid.push(row);
-  }
-
-  const adj = new Map<string, RoadEdge[]>();
-  for (const n of nodes) adj.set(n.id, []);
-
-  const overlapsDistrictInterior = (x0: number, z0: number, x1: number, z1: number): boolean => {
-    const mx = (x0 + x1) * 0.5;
-    const mz = (z0 + z1) * 0.5;
-    return districts.some(
-      (d) =>
-        mx > d.bounds_x + 0.6 &&
-        mx < d.bounds_x + d.bounds_w - 0.6 &&
-        mz > d.bounds_z + 0.6 &&
-        mz < d.bounds_z + d.bounds_d - 0.6,
-    );
+    return node;
   };
 
+  const adj = new Map<string, RoadEdge[]>();
   const addUndirectedEdge = (a: RoadNode, b: RoadNode, kind: "avenue" | "street") => {
+    if (a.id === b.id) return;
+    if (!adj.has(a.id)) adj.set(a.id, []);
+    if (!adj.has(b.id)) adj.set(b.id, []);
+    const existing = adj.get(a.id)!.some((e) => e.toId === b.id);
+    if (existing) return;
     const len = Math.hypot(b.x - a.x, b.z - a.z);
     adj.get(a.id)!.push({ toId: b.id, length: len, kind });
     adj.get(b.id)!.push({ toId: a.id, length: len, kind });
   };
 
-  for (let zi = 0; zi < safeZ.length; zi++) {
-    for (let xi = 0; xi < safeX.length - 1; xi++) {
-      const a = grid[zi][xi];
-      const b = grid[zi][xi + 1];
-      const isPerim = zi === 0 || zi === safeZ.length - 1;
-      if (!isPerim && overlapsDistrictInterior(a.x, a.z, b.x, b.z)) continue;
-      addUndirectedEdge(a, b, isPerim ? "avenue" : "street");
+  if (segments.length > 0) {
+    // Split every merged segment along grid coordinates so every T-junction & 4-way crossing is a node
+    for (const seg of segments) {
+      const kind = seg.isAvenue ? "avenue" : "street";
+      if (Math.abs(seg.z0 - seg.z1) < 1e-3) {
+        const minX = Math.min(seg.x0, seg.x1);
+        const maxX = Math.max(seg.x0, seg.x1);
+        const xs = [minX, ...safeX.filter((x) => x > minX + 0.05 && x < maxX - 0.05), maxX];
+        xs.sort((a, b) => a - b);
+        for (let i = 0; i < xs.length - 1; i++) {
+          const a = getOrCreateNode(xs[i], seg.z0);
+          const b = getOrCreateNode(xs[i + 1], seg.z0);
+          addUndirectedEdge(a, b, kind);
+        }
+      } else {
+        const minZ = Math.min(seg.z0, seg.z1);
+        const maxZSeg = Math.max(seg.z0, seg.z1);
+        const zs = [minZ, ...safeZ.filter((z) => z > minZ + 0.05 && z < maxZSeg - 0.05), maxZSeg];
+        zs.sort((a, b) => a - b);
+        for (let i = 0; i < zs.length - 1; i++) {
+          const a = getOrCreateNode(seg.x0, zs[i]);
+          const b = getOrCreateNode(seg.x0, zs[i + 1]);
+          addUndirectedEdge(a, b, kind);
+        }
+      }
     }
-  }
-  for (let xi = 0; xi < safeX.length; xi++) {
-    for (let zi = 0; zi < safeZ.length - 1; zi++) {
-      const a = grid[zi][xi];
-      const b = grid[zi + 1][xi];
-      const isPerim = xi === 0 || xi === safeX.length - 1;
-      if (!isPerim && overlapsDistrictInterior(a.x, a.z, b.x, b.z)) continue;
-      addUndirectedEdge(a, b, isPerim ? "avenue" : "street");
+  } else {
+    const grid: RoadNode[][] = [];
+    for (let zi = 0; zi < safeZ.length; zi++) {
+      const row: RoadNode[] = [];
+      for (let xi = 0; xi < safeX.length; xi++) {
+        row.push(getOrCreateNode(safeX[xi], safeZ[zi]));
+      }
+      grid.push(row);
+    }
+    for (let zi = 0; zi < safeZ.length; zi++) {
+      for (let xi = 0; xi < safeX.length - 1; xi++) {
+        addUndirectedEdge(
+          grid[zi][xi],
+          grid[zi][xi + 1],
+          zi === 0 || zi === safeZ.length - 1 ? "avenue" : "street",
+        );
+      }
+    }
+    for (let xi = 0; xi < safeX.length; xi++) {
+      for (let zi = 0; zi < safeZ.length - 1; zi++) {
+        addUndirectedEdge(
+          grid[zi][xi],
+          grid[zi + 1][xi],
+          xi === 0 || xi === safeX.length - 1 ? "avenue" : "street",
+        );
+      }
     }
   }
 
-  // Ensure every node is connected (connect isolated grid nodes to perimeter neighbors if needed)
-  for (let zi = 0; zi < safeZ.length; zi++) {
-    for (let xi = 0; xi < safeX.length; xi++) {
-      const n = grid[zi][xi];
-      if ((adj.get(n.id)?.length ?? 0) === 0) {
-        if (xi + 1 < safeX.length) addUndirectedEdge(n, grid[zi][xi + 1], "street");
-        if (zi + 1 < safeZ.length) addUndirectedEdge(n, grid[zi + 1][xi], "street");
-      }
-    }
+  for (const n of nodes) {
+    if (!adj.has(n.id)) adj.set(n.id, []);
+  }
+  if (harborNodeIds.length === 0 && nodes.length > 0) {
+    harborNodeIds.push(nodes[nodes.length - 1].id);
   }
 
   // Compute fan-in & hub bottlenecks
@@ -206,7 +227,6 @@ export function findStreetPath(
     for (const edge of graph.adj.get(current) ?? []) {
       const nextNode = graph.nodeById.get(edge.toId);
       if (!nextNode) continue;
-      // Prefer avenues slightly and penalize heavily congested intersections lightly
       const costFactor = (edge.kind === "avenue" ? 0.92 : 1.0) + nextNode.bottleneckWeight * 0.45;
       const tentativeG = curG + edge.length * costFactor;
       if (tentativeG < (gScore.get(edge.toId) ?? Infinity)) {
@@ -219,7 +239,6 @@ export function findStreetPath(
     }
   }
 
-  // Fallback direct line if disconnected
   return {
     waypoints: [
       { x: startNode.x, z: startNode.z },

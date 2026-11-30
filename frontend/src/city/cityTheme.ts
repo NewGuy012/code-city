@@ -199,6 +199,24 @@ export function isAmbientVehicle(type: VehicleKind): boolean {
   return type === "request_car" || type === "cycle_car" || type === "cargo_ship";
 }
 
+export function interpolateVehiclePosition(
+  v: { x: number; z: number; prevX?: number; prevZ?: number; heading: number; type: VehicleKind },
+  alpha = 1,
+): { x: number; z: number } {
+  const t = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+  const px = v.prevX ?? v.x;
+  const pz = v.prevZ ?? v.z;
+  let x = px + (v.x - px) * t;
+  let z = pz + (v.z - pz) * t;
+  // Right-hand street lane offset perpendicular to heading (+fx=sin(h), +fz=cos(h))
+  if (v.type !== "cargo_ship") {
+    const laneOffset = 0.42;
+    x += -Math.cos(v.heading) * laneOffset;
+    z += Math.sin(v.heading) * laneOffset;
+  }
+  return { x, z };
+}
+
 export function resolveVehicleColor(
   v: { id: string; type: VehicleKind; jammed?: boolean },
   flashPhase = false,

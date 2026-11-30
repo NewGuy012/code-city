@@ -7,6 +7,7 @@ import {
   Map,
   MoreHorizontal,
   Power,
+  Search,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -25,6 +26,7 @@ interface ModeAndUtilitiesBarProps {
   openPopover: HudPopoverId;
   onTogglePopover: (id: Exclude<HudPopoverId, null>) => void;
   onClosePopover: () => void;
+  onOpenSearch: () => void;
   onOpenHealthModal: () => void;
   onOpenWelcome: () => void;
   onStartTour: () => void;
@@ -67,6 +69,7 @@ export function ModeAndUtilitiesBar({
   openPopover,
   onTogglePopover,
   onClosePopover,
+  onOpenSearch,
   onOpenHealthModal,
   onOpenWelcome,
   onStartTour,
@@ -190,6 +193,17 @@ export function ModeAndUtilitiesBar({
           );
         })}
       </div>
+
+      <button
+        type="button"
+        data-testid="city-search-btn"
+        onClick={onOpenSearch}
+        title="Search City — files, symbols, routes, docks (⌘K or /)"
+        aria-label="Search city"
+        className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/[0.07] hover:text-amber-300"
+      >
+        <Search className="h-3.5 w-3.5" />
+      </button>
 
       <div className="h-4 w-px bg-white/10" />
 

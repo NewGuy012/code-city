@@ -8,7 +8,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   METRIC_PLAIN_EXPLANATIONS,
@@ -58,6 +58,7 @@ interface InspectorDrawerProps {
     body: string;
   }) => Promise<void>;
   onSelectFile: (filePath: string) => void;
+  jumpLineRequest?: { filePath: string; line: number; seq: number } | null;
   onClose: () => void;
   className?: string;
 }
@@ -107,6 +108,7 @@ export function InspectorDrawer({
   onRequestFixDiff,
   onAddAnnotation,
   onSelectFile,
+  jumpLineRequest = null,
   onClose,
   className = "absolute top-16 right-3 bottom-24 z-30",
 }: InspectorDrawerProps) {
@@ -122,6 +124,7 @@ export function InspectorDrawer({
   const [noteTag, setNoteTag] = useState("refactor");
   const [noteError, setNoteError] = useState<string | null>(null);
   const [savingNote, setSavingNote] = useState(false);
+  const handledJumpSeqRef = useRef(-1);
 
   const filePath = file?.file_path ?? null;
   const storedDescription = file ? extractBuildingDescription(file) : null;
@@ -135,6 +138,32 @@ export function InspectorDrawer({
     setFixError(null);
     setNoteError(null);
   }, [filePath]);
+
+  useEffect(() => {
+    if (
+      !jumpLineRequest ||
+      jumpLineRequest.seq === handledJumpSeqRef.current ||
+      !filePath ||
+      jumpLineRequest.filePath !== filePath
+    ) {
+      return;
+    }
+    handledJumpSeqRef.current = jumpLineRequest.seq;
+    setTargetCodeLine(jumpLineRequest.line);
+    setCodeExpanded(true);
+    if (!isStaticMode && !isSandboxVirtual && !sourcePayload && !sourceLoading && !sourceError) {
+      onRequestSourceCode(filePath, false);
+    }
+  }, [
+    filePath,
+    isSandboxVirtual,
+    isStaticMode,
+    jumpLineRequest,
+    onRequestSourceCode,
+    sourceError,
+    sourceLoading,
+    sourcePayload,
+  ]);
 
   useEffect(() => {
     if (!filePath || isStaticMode || isSandboxVirtual || liveDescription) return;

@@ -97,22 +97,30 @@ def _assert_hud_within_viewport(page: Page, selectors: list[str]) -> None:
     assert out_of_bounds == [], f"HUD cutoff detected: {out_of_bounds}"
 
 
+def _measure_raf_in_window(page: Page, ms: int = 300) -> int:
+    """Count requestAnimationFrame callbacks scheduled over `ms` milliseconds."""
+    return int(
+        page.evaluate(
+            """(waitMs) => new Promise((resolve) => {
+              let count = 0;
+              const orig = window.requestAnimationFrame;
+              window.requestAnimationFrame = (cb) => {
+                count++;
+                return orig.call(window, cb);
+              };
+              setTimeout(() => {
+                window.requestAnimationFrame = orig;
+                resolve(count);
+              }, waitMs);
+            })""",
+            ms,
+        )
+    )
+
+
 def _assert_zero_idle_raf(page: Page, mode_label: str) -> None:
     """Assert the canvas schedules zero requestAnimationFrame callbacks while idle."""
-    idle_raf = page.evaluate(
-        """() => new Promise((resolve) => {
-          let count = 0;
-          const orig = window.requestAnimationFrame;
-          window.requestAnimationFrame = (cb) => {
-            count++;
-            return orig.call(window, cb);
-          };
-          setTimeout(() => {
-            window.requestAnimationFrame = orig;
-            resolve(count);
-          }, 300);
-        })"""
-    )
+    idle_raf = _measure_raf_in_window(page, 300)
     assert idle_raf == 0, f"Expected 0 idle RAF calls in {mode_label}, got {idle_raf}"
 
 
@@ -203,6 +211,7 @@ _EXPLORE_HUD_SELECTORS = [
     '[data-testid="repo-switcher-btn"]',
     '[data-testid="datamap-dropdown-btn"]',
     '[data-testid="mode-toggle"]',
+    '[data-testid="city-search-btn"]',
     '[data-testid="utilities-menu-btn"]',
     '[data-testid="time-scrubber"]',
     '[data-testid="camera-controls-hud"]',
@@ -279,9 +288,34 @@ def test_live_studio_e2e_2d_datamaps_tour_notes_3d_timescrub_and_quack(tmp_path:
                 expect(page.locator('[data-testid="utilities-menu-btn"]')).to_be_visible()
                 _assert_no_hud_overlap(page)
 
-                # Verify 2D canvas settles to 0 FPS when idle (demand-driven rendering)
+                # Traffic defaults ON with capped low-hardware RAF; toggling OFF yields 0 idle RAF
                 page.wait_for_timeout(250)
-                _assert_zero_idle_raf(page, "2D")
+                capped_raf = _measure_raf_in_window(page, 300)
+                assert capped_raf <= 14, f"Expected capped <= 30fps traffic RAF, got {capped_raf}"
+
+                page.click('[data-testid="camera-view-btn"]')
+                page.wait_for_selector('[data-testid="camera-view-popover"]', timeout=5000)
+                expect(page.locator('[data-testid="toggle-traffic-btn"]')).to_have_attribute(
+                    "aria-pressed", "true"
+                )
+                page.click('[data-testid="toggle-traffic-btn"]')
+                expect(page.locator('[data-testid="toggle-traffic-btn"]')).to_have_attribute(
+                    "aria-pressed", "false"
+                )
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(250)
+                _assert_zero_idle_raf(page, "2D (Traffic OFF)")
+
+                # Spotlight Search (Cmd+K / button) jumps directly to matching file & symbol
+                page.click('[data-testid="city-search-btn"]')
+                page.wait_for_selector('[data-testid="city-search-modal"]', timeout=5000)
+                page.fill('[data-testid="city-search-input"]', "routes.py")
+                page.wait_for_selector('[data-testid="search-result-0"]', timeout=5000)
+                page.keyboard.press("Enter")
+                expect(page.locator('[data-testid="city-search-modal"]')).to_have_count(0)
+                page.wait_for_selector('[data-testid="inspector-drawer"]', timeout=5000)
+                assert "api/routes.py" in page.inner_text('[data-testid="inspector-drawer"]')
+                page.click('[data-testid="inspector-drawer"] button[title="Close inspector"]')
 
                 # Repo & Analyze popover works cleanly
                 page.click('[data-testid="repo-switcher-btn"]')
@@ -460,6 +494,10 @@ def test_live_studio_e2e_2d_datamaps_tour_notes_3d_timescrub_and_quack(tmp_path:
                 page.wait_for_selector('[data-testid="camera-view-popover"]', timeout=5000)
                 expect(page.locator('[data-testid="toggle-traffic-btn"]')).to_have_attribute(
                     "aria-pressed", "false"
+                )
+                page.click('[data-testid="toggle-traffic-btn"]')
+                expect(page.locator('[data-testid="toggle-traffic-btn"]')).to_have_attribute(
+                    "aria-pressed", "true"
                 )
                 page.click('[data-testid="rotate-cw-btn"]')
                 expect(page.locator('[data-testid="compass-rose-btn"]')).to_have_text(

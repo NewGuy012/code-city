@@ -60,6 +60,8 @@ export interface SimRenderFrame {
   fireFiles: ReadonlySet<string>;
   blackoutFiles: ReadonlySet<string>;
   floatingPopups: readonly FloatingStatPopup[];
+  lastAdvanceMs: number;
+  stepIntervalMs: number;
 }
 
 export interface SimStateSnapshot {
@@ -133,6 +135,7 @@ export class CitySimulationEngine {
   private activeDisaster: ActiveDisasterState | null = null;
   private floatingPopups: FloatingStatPopup[] = [];
   private nextId = 1;
+  private lastAdvanceMs = 0;
 
   private hudVersion = 0;
   private renderListeners = new Set<() => void>();
@@ -164,6 +167,8 @@ export class CitySimulationEngine {
       fireFiles: this.fireFiles,
       blackoutFiles: this.combinedBlackoutFiles,
       floatingPopups: this.floatingPopups,
+      lastAdvanceMs: this.lastAdvanceMs,
+      stepIntervalMs: 100,
     };
   }
 
@@ -277,8 +282,8 @@ export class CitySimulationEngine {
     const targets = vaults.length > 0 ? vaults : bundle.files;
     const sources = gates.length > 0 ? gates : bundle.files.slice(0, 4);
 
-    // Spawn A* street-routed request cars along imports or gate -> vault corridors
-    const maxCars = Math.min(24, Math.max(6, Math.floor(bundle.files.length * 0.7)));
+    // Spawn A* street-routed request cars along imports or gate -> vault corridors (capped <= 20 for low hardware)
+    const maxCars = Math.min(20, Math.max(6, Math.floor(bundle.files.length * 0.55)));
     for (let i = 0; i < maxCars; i++) {
       const imp = bundle.imports.length > 0 ? bundle.imports[i % bundle.imports.length] : null;
       const srcFile = (imp && byPath.get(imp.source_file)) || sources[i % sources.length];
@@ -295,21 +300,29 @@ export class CitySimulationEngine {
       if (full.length < 2) continue;
 
       const startIdx = i % Math.max(1, full.length - 1);
+      const srcBase = srcFile.file_path.split("/").pop() ?? srcFile.file_path;
+      const dstBase = dstFile.file_path.split("/").pop() ?? dstFile.file_path;
       nextVehicles.push({
         id: `car-${i}`,
         type: "request_car",
         x: full[startIdx].x,
         z: full[startIdx].z,
+        prevX: full[startIdx].x,
+        prevZ: full[startIdx].z,
         heading: 0,
         waypoints: full,
         wpIdx: (startIdx + 1) % full.length,
-        speed: 1.45 + (i % 3) * 0.25,
+        speed: 1.35 + (i % 3) * 0.25,
         loop: true,
+        label: `${srcBase} → ${dstBase}`,
+        sourceFile: srcFile.file_path,
+        targetFile: dstFile.file_path,
+        routeFiles: [srcFile.file_path, dstFile.file_path],
       });
     }
 
     // Spawn roundabout cycle cars on circular imports
-    this.cycles.slice(0, 6).forEach((cyc, idx) => {
+    this.cycles.slice(0, 4).forEach((cyc, idx) => {
       const pts: Array<{ x: number; z: number }> = [];
       for (let j = 0; j < cyc.length; j++) {
         const fa = this.graph!.fileToNode.get(cyc[j]);
@@ -320,31 +333,42 @@ export class CitySimulationEngine {
         }
       }
       if (pts.length >= 2) {
+        const cycNames = cyc.map((f) => f.split("/").pop() ?? f).join(" ↔ ");
         nextVehicles.push({
           id: `cycle-${idx}`,
           type: "cycle_car",
           x: pts[0].x,
           z: pts[0].z,
+          prevX: pts[0].x,
+          prevZ: pts[0].z,
           heading: 0,
           waypoints: pts,
           wpIdx: 1,
-          speed: 1.9,
+          speed: 1.85,
           loop: true,
+          label: `Cycle: ${cycNames}`,
+          sourceFile: cyc[0],
+          targetFile: cyc[1 % cyc.length],
+          routeFiles: [...cyc],
         });
       }
     });
 
     // Spawn cargo ships along Waterfront Supply Docks
-    const dockShips = Math.min(4, Math.max(1, bundle.deps.filter((d) => d.is_direct).length));
+    const directDeps = bundle.deps.filter((d) => d.is_direct);
+    const dockShips = Math.min(3, Math.max(1, directDeps.length));
     for (let s = 0; s < dockShips; s++) {
-      const x0 = 6 + s * 22;
-      const x1 = Math.min(134, x0 + 36);
+      const x0 = 6 + s * 28;
+      const x1 = Math.min(134, x0 + 38);
       const zShip = 115 + (s % 2) * 3;
+      const pkg = directDeps[s]?.package_name ?? "dependencies";
       nextVehicles.push({
         id: `ship-${s}`,
         type: "cargo_ship",
         x: x0,
         z: zShip,
+        prevX: x0,
+        prevZ: zShip,
         heading: Math.PI * 0.5,
         waypoints: [
           { x: x0, z: zShip },
@@ -354,6 +378,7 @@ export class CitySimulationEngine {
         wpIdx: 1,
         speed: 0.45,
         loop: true,
+        label: `Supply Freight: ${pkg}`,
       });
     }
 
@@ -518,6 +543,7 @@ export class CitySimulationEngine {
   }
 
   private advanceVehicles(): void {
+    this.lastAdvanceMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     const nodeLoad = new Map<string, number>();
     if (this.bottleneckNodes.length > 0) {
       for (const v of this.vehicles) {
@@ -532,6 +558,8 @@ export class CitySimulationEngine {
 
     const remainingVehicles: SimVehicle[] = [];
     for (const v of this.vehicles) {
+      v.prevX = v.x;
+      v.prevZ = v.z;
       const tgt = v.waypoints[v.wpIdx];
       if (!tgt) continue;
 
@@ -701,8 +729,15 @@ export class CitySimulationEngine {
         type: v.type,
         x: v.x,
         z: v.z,
+        prevX: v.prevX,
+        prevZ: v.prevZ,
         heading: v.heading,
         jammed: v.jammed,
+        label: v.label,
+        sourceFile: v.sourceFile,
+        targetFile: v.targetFile,
+        routeFiles: v.routeFiles,
+        isExpress: v.isExpress,
       })),
       fireFiles: this.fireFiles,
       blackoutFiles: this.combinedBlackoutFiles,

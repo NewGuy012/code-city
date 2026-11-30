@@ -73,6 +73,7 @@ export type HudPopoverId =
   "repo" | "datamap" | "advisors" | "utilities" | "mayorMode" | "view" | null;
 
 export const HUD_SHORTCUTS: Array<{ keys: string; label: string }> = [
+  { keys: "⌘K / /", label: "Search city" },
   { keys: "Space + Drag", label: "Pan city (mouse)" },
   { keys: "Ctrl + Drag", label: "Rotate / Orbit city" },
   { keys: "WASD / Arrows", label: "Pan city (keys)" },
