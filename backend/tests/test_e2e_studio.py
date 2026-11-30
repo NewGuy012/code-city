@@ -359,16 +359,19 @@ def test_live_studio_e2e_2d_datamaps_tour_notes_3d_timescrub_and_quack(tmp_path:
                 )
                 expect(page.locator('[data-testid="explorer-quests-modal"]')).to_have_count(0)
 
-                # Reopen Mayor's Welcome Briefing from Utilities menu and pick a starting building
+                # Utilities menu exposes Ambient City Bed toggle cleanly
                 page.click('[data-testid="utilities-menu-btn"]')
+                page.wait_for_selector('[data-testid="toggle-ambient-audio-btn"]', timeout=5000)
                 page.click('[data-testid="open-welcome-btn"]')
                 page.wait_for_selector('[data-testid="mayor-welcome-modal"]', timeout=5000)
                 page.locator('[data-testid="welcome-start-card"]').nth(1).click()
                 expect(page.locator('[data-testid="mayor-welcome-modal"]')).to_have_count(0)
                 page.wait_for_selector('[data-testid="inspector-drawer"]', timeout=10000)
 
-                # Collapsible Detailed Description & Explore Code both start collapsed by default
+                # Floor Cutaway card displays directly while accordions stay collapsed by default
                 page.wait_for_selector('[data-testid="building-summary-card"]', timeout=5000)
+                if page.locator('[data-testid^="floor-jump-"]').count() > 0:
+                    page.wait_for_selector('[data-testid="building-floorplan"]', timeout=5000)
                 expect(page.locator('[data-testid="building-details-toggle"]')).to_have_attribute(
                     "aria-expanded", "false"
                 )
@@ -420,13 +423,15 @@ def test_live_studio_e2e_2d_datamaps_tour_notes_3d_timescrub_and_quack(tmp_path:
                     '[data-testid="inspector-drawer"]'
                 )
 
-                # Expand collapsible TimeScrubber pill & scrub to Snapshot 1
+                # Expand TimeScrubber & scrub to Snapshot 1 (subject + 0 idle RAF post-tween)
                 page.click('[data-testid="time-expand-btn"]')
+                page.wait_for_selector('[data-testid="time-commit-subject"]', timeout=5000)
                 slider = page.locator('[data-testid="time-slider"]')
                 slider.fill("0")
                 slider.dispatch_event("change")
-                page.wait_for_timeout(350)
+                page.wait_for_timeout(450)
                 assert "Snapshot 1/" in page.inner_text('[data-testid="time-scrubber"]')
+                _assert_zero_idle_raf(page, "2D Post-Scrub Tween")
                 _assert_no_hud_overlap(page)
                 page.click('[data-testid="time-collapse-btn"]')
 

@@ -51,6 +51,7 @@ class KeyframeSpec:
     commit_sha: str
     committed_at: datetime
     git_tag: str | None = None
+    commit_subject: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +315,7 @@ def parse_git_history(
     tags_by_sha = _list_tags_by_commit(repo_path)
 
     commits: list[tuple[str, datetime, str | None]] = []
+    subjects_by_sha: dict[str, str] = {}
     touches: list[GitTouch] = []
 
     cur_sha = ""
@@ -329,6 +331,9 @@ def parse_git_history(
             cur_sha, ts_str, cur_author, subject = parts
             cur_ts = datetime.fromisoformat(ts_str).astimezone(UTC).replace(tzinfo=None)
             cur_bugfix = bool(BUGFIX_RE.search(subject))
+            subj_clean = subject.strip()
+            if subj_clean:
+                subjects_by_sha[cur_sha] = subj_clean[:160]
             commits.append((cur_sha, cur_ts, tags_by_sha.get(cur_sha)))
             continue
 
@@ -352,7 +357,11 @@ def parse_git_history(
         )
 
     return GitHistoryAnalysis(
-        keyframes=select_keyframes(commits, max_keyframes=max_keyframes),
+        keyframes=select_keyframes(
+            commits,
+            max_keyframes=max_keyframes,
+            subjects_by_sha=subjects_by_sha,
+        ),
         touches=touches,
     )
 
@@ -361,6 +370,7 @@ def select_keyframes(
     commits_chronological: list[tuple[str, datetime, str | None]],
     *,
     max_keyframes: int = 16,
+    subjects_by_sha: dict[str, str] | None = None,
 ) -> list[KeyframeSpec]:
     """Sample chronological keyframes, preserving HEAD, initial commit, and tagged releases."""
     n = len(commits_chronological)
@@ -396,6 +406,7 @@ def select_keyframes(
             commit_sha=sha,
             committed_at=dt.replace(tzinfo=UTC),
             git_tag=tag,
+            commit_subject=subjects_by_sha.get(sha) if subjects_by_sha else None,
         )
         for snap_idx, ci in enumerate(chosen_indices)
         for sha, dt, tag in (commits_chronological[ci],)

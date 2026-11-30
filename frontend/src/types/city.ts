@@ -119,6 +119,7 @@ export interface Snapshot {
   commit_sha: string;
   committed_at: string;
   git_tag: string | null;
+  commit_subject?: string | null;
   total_files: number;
   total_sloc: number;
   total_lint_issues: number;

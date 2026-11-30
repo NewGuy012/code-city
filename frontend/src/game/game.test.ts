@@ -490,5 +490,14 @@ describe("CodeCity simulation & Mayor sandbox", () => {
     expect(
       chirps.some((c) => c.id === "explored" && c.text.includes(`2 of ${bundle.files.length}`)),
     ).toBe(true);
+
+    // Phase 4 Web Audio cues & ambient bed remain safe in headless environment
+    soundEngine.playSelectBuilding(0.8);
+    soundEngine.playFlyWhoosh();
+    soundEngine.playDiscovery();
+    soundEngine.playOutageWave();
+    soundEngine.setAmbientEnabled(true, 1.4, "night");
+    soundEngine.updateAmbientEnvironment(1.9, "day");
+    soundEngine.setAmbientEnabled(false);
   });
 });

@@ -487,6 +487,7 @@ def build_snapshot_metrics(
         commit_sha=keyframe.commit_sha,
         committed_at=keyframe.committed_at,
         git_tag=keyframe.git_tag,
+        commit_subject=keyframe.commit_subject,
         total_files=total_files,
         total_sloc=total_sloc,
         total_lint_issues=total_lint,

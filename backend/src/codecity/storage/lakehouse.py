@@ -48,6 +48,7 @@ _TABLE_SCHEMAS: dict[str, list[_ColumnSpec]] = {
         ("commit_sha", "VARCHAR"),
         ("committed_at", "TIMESTAMP"),
         ("git_tag", "VARCHAR"),
+        ("commit_subject", "VARCHAR"),
         ("total_files", "INTEGER"),
         ("total_sloc", "INTEGER"),
         ("total_lint_issues", "INTEGER"),

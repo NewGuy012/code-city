@@ -37,9 +37,97 @@ const TOOL_SFX: Record<Exclude<MayorToolId, "inspect">, ToolSfxNote[]> = {
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private enabled = true;
+  private ambientEnabled = false;
+  private ambientNodes: {
+    oscLow: OscillatorNode;
+    oscHarmonic: OscillatorNode;
+    filter: BiquadFilterNode;
+    gain: GainNode;
+  } | null = null;
 
   setEnabled(val: boolean): void {
     this.enabled = val;
+    if (!val) {
+      this.stopAmbientNodes();
+    } else if (this.ambientEnabled) {
+      this.startAmbientNodes();
+    }
+  }
+
+  setAmbientEnabled(val: boolean, zoom = 1, timeOfDay = "day"): void {
+    this.ambientEnabled = val;
+    if (!val || !this.enabled) {
+      this.stopAmbientNodes();
+      return;
+    }
+    this.startAmbientNodes();
+    this.updateAmbientEnvironment(zoom, timeOfDay);
+  }
+
+  updateAmbientEnvironment(zoom: number, timeOfDay: string): void {
+    if (!this.ambientEnabled || !this.enabled || !this.ambientNodes || !this.ctx) return;
+    try {
+      const now = this.ctx.currentTime;
+      const clampedZoom = Math.max(0.4, Math.min(2.5, zoom));
+      const streetFactor = (clampedZoom - 0.4) / 2.1;
+      const isNight = timeOfDay === "night";
+      const cutoff = isNight ? 180 + streetFactor * 140 : 220 + streetFactor * 260;
+      const targetGain = isNight ? 0.012 + streetFactor * 0.008 : 0.014 + streetFactor * 0.012;
+      this.ambientNodes.filter.frequency.setTargetAtTime(cutoff, now, 0.2);
+      this.ambientNodes.gain.gain.setTargetAtTime(targetGain, now, 0.25);
+    } catch {
+      // Ignore AudioContext state transitions
+    }
+  }
+
+  private startAmbientNodes(): void {
+    if (this.ambientNodes || !this.enabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    try {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(240, ctx.currentTime);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.setTargetAtTime(0.016, ctx.currentTime, 0.35);
+
+      const oscLow = ctx.createOscillator();
+      oscLow.type = "triangle";
+      oscLow.frequency.setValueAtTime(73.42, ctx.currentTime); // warm D2 bed
+
+      const oscHarmonic = ctx.createOscillator();
+      oscHarmonic.type = "sine";
+      oscHarmonic.frequency.setValueAtTime(110.0, ctx.currentTime); // A2 fifth
+
+      oscLow.connect(filter);
+      oscHarmonic.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      oscLow.start();
+      oscHarmonic.start();
+      this.ambientNodes = { oscLow, oscHarmonic, filter, gain };
+    } catch {
+      this.ambientNodes = null;
+    }
+  }
+
+  private stopAmbientNodes(): void {
+    if (!this.ambientNodes) return;
+    const nodes = this.ambientNodes;
+    this.ambientNodes = null;
+    try {
+      nodes.oscLow.stop();
+      nodes.oscHarmonic.stop();
+      nodes.oscLow.disconnect();
+      nodes.oscHarmonic.disconnect();
+      nodes.filter.disconnect();
+      nodes.gain.disconnect();
+    } catch {
+      // Already stopped
+    }
   }
 
   private ensureContext(): AudioContext | null {
@@ -107,6 +195,24 @@ class SoundEngine {
     [523.25, 659.25, 783.99, 1046.5].forEach((n, idx) => {
       this.tone(n, 0.24, "triangle", 0.07, idx * 0.09);
     });
+  }
+
+  playSelectBuilding(heightNorm = 0.5): void {
+    const pitch = 280 + Math.max(0, Math.min(1, heightNorm)) * 180;
+    this.tone(pitch, 0.065, "sine", 0.032, 0, pitch * 1.12);
+  }
+
+  playFlyWhoosh(): void {
+    this.tone(240, 0.14, "sine", 0.025, 0, 460);
+  }
+
+  playDiscovery(): void {
+    this.tone(587.33, 0.12, "triangle", 0.045, 0);
+    this.tone(880.0, 0.18, "sine", 0.045, 0.07);
+  }
+
+  playOutageWave(): void {
+    this.tone(260, 0.24, "triangle", 0.045, 0, 92);
   }
 }
 

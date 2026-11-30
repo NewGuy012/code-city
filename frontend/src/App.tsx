@@ -425,6 +425,20 @@ export function App() {
     [explorerQuests],
   );
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [ambientAudioEnabled, setAmbientAudioEnabled] = useState(false);
+
+  useEffect(() => {
+    const cam = cameraStore.getState();
+    soundEngine.setAmbientEnabled(ambientAudioEnabled && soundEnabled, cam.zoom, cam.timeOfDay);
+    if (!ambientAudioEnabled || !soundEnabled) return;
+    const unsub = cameraStore.subscribe((st) => {
+      soundEngine.updateAmbientEnvironment(st.zoom, st.timeOfDay);
+    });
+    return () => {
+      unsub();
+      soundEngine.setAmbientEnabled(false);
+    };
+  }, [ambientAudioEnabled, soundEnabled]);
   const [repoAuthors, setRepoAuthors] = useState<AuthorSummary[]>([]);
 
   const [openPopover, setOpenPopover] = useState<HudPopoverId>(null);
@@ -479,7 +493,15 @@ export function App() {
       setSelectedFile(filePath);
       if (filePath === null) return;
       setSelectedDock(null);
+      const isNewDiscovery = !visitedFilesSet.has(filePath);
       updateExploreProgress((prev) => markVisitedFile(prev, filePath));
+      if (isNewDiscovery) {
+        soundEngine.playDiscovery();
+      } else {
+        const f = effectiveBundle?.files.find((item) => item.file_path === filePath);
+        const hNorm = f ? Math.min(1, Math.log2(Math.max(8, f.sloc)) / 10) : 0.5;
+        soundEngine.playSelectBuilding(hNorm);
+      }
       if (opts?.historyIndex !== undefined) {
         const idx = opts.historyIndex;
         setVisitNav((prev) =>
@@ -496,7 +518,7 @@ export function App() {
         return { history: next, index: next.length - 1 };
       });
     },
-    [updateExploreProgress],
+    [effectiveBundle, updateExploreProgress, visitedFilesSet],
   );
 
   const handleCanvasSelectFile = useCallback(
@@ -525,6 +547,7 @@ export function App() {
       opts?: { historyIndex?: number },
     ) => {
       selectFileWithHistory(lot.file_path, opts);
+      soundEngine.playFlyWhoosh();
       cameraStore.flyTo({
         targetX: lot.layout_x + lot.layout_w * 0.5,
         targetZ: lot.layout_z + lot.layout_d * 0.5,
@@ -1116,7 +1139,11 @@ export function App() {
           : new Set<string>();
       sim.triggerPowerOutageWave(filePath, impacted, greenbeltProtected, effectiveBundle);
       updateExploreProgress(incrementOutageWave);
-      soundEngine.playDisaster();
+      if (appMode === "explore") {
+        soundEngine.playOutageWave();
+      } else {
+        soundEngine.playDisaster();
+      }
       syncSimHud(true);
     },
     [appMode, blastRadius, effectiveBundle, overlayResult, sim, syncSimHud, updateExploreProgress],
@@ -1666,6 +1693,7 @@ export function App() {
                     onChangeAppMode={handleChangeAppMode}
                     grade={effectiveBundle.snapshot.health_grade}
                     soundEnabled={soundEnabled}
+                    ambientAudioEnabled={ambientAudioEnabled}
                     tourActive={tourActive}
                     radarOpen={radarOpen}
                     openPopover={openPopover}
@@ -1689,6 +1717,7 @@ export function App() {
                       setSoundEnabled(next);
                       soundEngine.setEnabled(next);
                     }}
+                    onToggleAmbientAudio={() => setAmbientAudioEnabled((v) => !v)}
                     onToggleRadar={() => setRadarOpen((v) => !v)}
                     onToggleZenMode={() => {
                       setZenMode(true);

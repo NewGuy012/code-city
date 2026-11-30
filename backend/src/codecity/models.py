@@ -115,6 +115,7 @@ class Snapshot(BaseModel):
     commit_sha: str
     committed_at: datetime
     git_tag: str | None = None
+    commit_subject: str | None = None
     total_files: int = 0
     total_sloc: int = 0
     total_lint_issues: int = 0

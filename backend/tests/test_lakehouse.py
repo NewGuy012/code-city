@@ -190,17 +190,18 @@ def test_lakehouse_migrates_legacy_snapshots_without_city_briefing(tmp_path: Pat
             "'[]'::JSON::VARIANT);"
         )
 
-        # Even before migration, export_table_parquet safely emits NULL city_briefing
+        # Before migration, export_table_parquet safely emits NULL briefing & commit_subject
         pre_pq = lake.export_table_parquet(
             con, "legacy", "app", "snapshots", tmp_path / "pre_snapshots.parquet"
         )
         with duckdb.connect() as plain:
             row = plain.execute(
-                f"SELECT snapshot_idx, city_briefing FROM read_parquet('{pre_pq}')"
+                f"SELECT snapshot_idx, city_briefing, commit_subject FROM read_parquet('{pre_pq}')"
             ).fetchone()
-            assert row == (0, None)
+            assert row == (0, None, None)
 
         # ensure_repo_schema migrates missing column cleanly
         lake.ensure_repo_schema(con, "legacy", "app", "/tmp/legacy")
         cols = [str(r[0]) for r in con.execute(f"DESCRIBE {pfx}.snapshots;").fetchall()]
         assert "city_briefing" in cols
+        assert "commit_subject" in cols

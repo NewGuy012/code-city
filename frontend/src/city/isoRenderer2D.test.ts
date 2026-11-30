@@ -513,5 +513,25 @@ describe("isoRenderer2D projection", () => {
         exploredFiles: exploredSet,
       }).left,
     ).toBe("#334155");
+
+    // Close-zoom floor bands + heightOverrides time-lapse tween frame render cleanly
+    const floorHits = renderStaticCityLayer({
+      ctx: mockCtx,
+      width: 1280,
+      height: 720,
+      camera: cameraFromTarget(WORLD_CENTER_X, WORLD_CENTER_Z, 1.75),
+      districts: [],
+      files: [{ ...fullFile, sloc: 320, symbol_count: 5 }],
+      cochanges: [],
+      deps: [],
+      dataMap: "living",
+      selectedFile: null,
+      hoveredFile: null,
+      blastRadius: null,
+      addedFiles: new Set(),
+      removedLots: [],
+      heightOverrides: new Map([[fullFile.file_path, 22]]),
+    });
+    expect(floorHits.length).toBe(1);
   });
 });

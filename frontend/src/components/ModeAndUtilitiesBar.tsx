@@ -22,6 +22,7 @@ interface ModeAndUtilitiesBarProps {
   onChangeAppMode: (mode: AppMode) => void;
   grade: string;
   soundEnabled: boolean;
+  ambientAudioEnabled?: boolean;
   tourActive: boolean;
   radarOpen: boolean;
   openPopover: HudPopoverId;
@@ -35,6 +36,7 @@ interface ModeAndUtilitiesBarProps {
   onOpenWelcome: () => void;
   onStartTour: () => void;
   onToggleSound: () => void;
+  onToggleAmbientAudio?: () => void;
   onToggleRadar: () => void;
   onToggleZenMode: () => void;
   onShutdownServer?: () => void;
@@ -68,6 +70,7 @@ export function ModeAndUtilitiesBar({
   onChangeAppMode,
   grade,
   soundEnabled,
+  ambientAudioEnabled = false,
   tourActive,
   radarOpen,
   openPopover,
@@ -81,6 +84,7 @@ export function ModeAndUtilitiesBar({
   onOpenWelcome,
   onStartTour,
   onToggleSound,
+  onToggleAmbientAudio,
   onToggleRadar,
   onToggleZenMode,
   onShutdownServer,
@@ -137,6 +141,25 @@ export function ModeAndUtilitiesBar({
       right: <span className="text-[11px] text-slate-400">{soundEnabled ? "On" : "Muted"}</span>,
       onClick: onToggleSound,
     },
+    ...(onToggleAmbientAudio
+      ? [
+          {
+            testId: "toggle-ambient-audio-btn",
+            icon: ambientAudioEnabled ? (
+              <Volume2 className="h-3.5 w-3.5 text-sky-300" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+            ),
+            label: "Ambient City Bed",
+            right: (
+              <span className="text-[11px] text-slate-400">
+                {ambientAudioEnabled ? "On" : "Off"}
+              </span>
+            ),
+            onClick: onToggleAmbientAudio,
+          },
+        ]
+      : []),
     {
       icon: <Map className="h-3.5 w-3.5 text-sky-300" />,
       label: radarOpen ? "Hide Radar" : "Show Radar",

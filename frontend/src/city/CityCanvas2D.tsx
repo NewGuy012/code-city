@@ -25,7 +25,12 @@ import {
   resolveCursorIntent,
   useModifierKeysHeld,
 } from "./cameraStore";
-import { canvasCursorClass, interpolateVehiclePosition, isAmbientVehicle } from "./cityTheme";
+import {
+  canvasCursorClass,
+  computeBuildingHeight,
+  interpolateVehiclePosition,
+  isAmbientVehicle,
+} from "./cityTheme";
 import {
   type GhostLot,
   type HitBuilding,
@@ -207,6 +212,14 @@ export const CityCanvas2D = memo(function CityCanvas2D({
     let throttleTimer: ReturnType<typeof setTimeout> | null = null;
     const startMs = performance.now();
     let lastTs = startMs;
+    let lastTweenFiles: FileMetric[] | null = null;
+    let lastHeightMap = new Map<string, number>();
+    let heightTween: {
+      startMs: number;
+      from: Map<string, number>;
+      to: Map<string, number>;
+      seq: number;
+    } | null = null;
 
     const scheduleFrame = () => {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -227,6 +240,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
       const box = containerRef.current;
       let edgePanning = false;
       let needsOverlayTick = false;
+      let needsHeightTween = false;
 
       if (canvas && box) {
         const dpr = Math.min(1.5, window.devicePixelRatio || 1);
@@ -263,6 +277,51 @@ export const CityCanvas2D = memo(function CityCanvas2D({
           );
           const cur = propsRef.current;
           const simFrame = cur.sim.getRenderFrame();
+
+          if (cur.files !== lastTweenFiles) {
+            const nextHeights = new Map<string, number>();
+            let anyChanged = false;
+            for (const f of cur.files) {
+              const hVal = computeBuildingHeight(f);
+              nextHeights.set(f.file_path, hVal);
+              if (
+                lastTweenFiles !== null &&
+                Math.abs(hVal - (lastHeightMap.get(f.file_path) ?? hVal * 0.15)) > 0.35
+              ) {
+                anyChanged = true;
+              }
+            }
+            if (
+              lastTweenFiles !== null &&
+              lastHeightMap.size > 0 &&
+              cur.files.length > 0 &&
+              anyChanged
+            ) {
+              heightTween = { startMs: now, from: lastHeightMap, to: nextHeights, seq: 1 };
+            } else {
+              heightTween = null;
+            }
+            lastTweenFiles = cur.files;
+            lastHeightMap = nextHeights;
+          }
+
+          let heightOverrides: Map<string, number> | undefined;
+          let heightTweenToken = 0;
+          if (heightTween !== null) {
+            const t = Math.min(1, Math.max(0, (now - heightTween.startMs) / 260));
+            if (t < 1) {
+              const ease = 1 - (1 - t) * (1 - t) * (1 - t);
+              heightOverrides = new Map<string, number>();
+              for (const [fp, targetH] of heightTween.to) {
+                const startH = heightTween.from.get(fp) ?? Math.max(4, targetH * 0.15);
+                heightOverrides.set(fp, startH + (targetH - startH) * ease);
+              }
+              heightTweenToken = heightTween.seq++;
+              needsHeightTween = true;
+            } else {
+              heightTween = null;
+            }
+          }
 
           let staticCanvas = staticCanvasRef.current;
           if (!staticCanvas) {
@@ -304,6 +363,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
             cur.streetRoutes,
             cur.trees,
             cur.dataMap === "explored" ? cur.exploredFiles : undefined,
+            heightTweenToken,
           ];
           const prevDeps = staticDepsRef.current;
           const staticDirty = !prevDeps || nextStaticDeps.some((val, idx) => val !== prevDeps[idx]);
@@ -340,6 +400,7 @@ export const CityCanvas2D = memo(function CityCanvas2D({
                 streetRoutes: cur.streetRoutes,
                 trees: cur.trees,
                 exploredFiles: cur.exploredFiles,
+                heightOverrides,
                 dockHitsOut: dockHits,
               });
               sCtx.restore();
@@ -389,7 +450,10 @@ export const CityCanvas2D = memo(function CityCanvas2D({
         }
       }
 
-      if (edgePanning) {
+      if (
+        edgePanning ||
+        (needsHeightTween && typeof document !== "undefined" && !document.hidden)
+      ) {
         scheduleFrame();
       } else if (needsOverlayTick && throttleTimer === null) {
         throttleTimer = setTimeout(() => {

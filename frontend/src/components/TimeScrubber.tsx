@@ -125,7 +125,11 @@ export function TimeScrubber({
           type="button"
           data-testid="time-expand-btn"
           onClick={() => setExpanded(true)}
-          title="Expand commit timeline scrubber"
+          title={
+            current.commit_subject
+              ? `${current.commit_subject} — Expand commit timeline scrubber`
+              : "Expand commit timeline scrubber"
+          }
           className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-white/[0.06]"
         >
           {renderMeta(true)}
@@ -200,6 +204,16 @@ export function TimeScrubber({
           <ChevronDown className="h-4 w-4" />
         </button>
       </div>
+
+      {current.commit_subject && (
+        <div
+          data-testid="time-commit-subject"
+          title={current.commit_subject}
+          className="truncate rounded-lg bg-white/[0.04] px-2 py-1 text-[11px] font-medium text-slate-200"
+        >
+          “{current.commit_subject}”
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">{renderMeta(false)}</div>

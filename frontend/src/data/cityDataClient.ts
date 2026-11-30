@@ -352,6 +352,7 @@ export class CityDataClient {
       commit_sha: String(r.commit_sha ?? ""),
       committed_at: String(r.committed_at ?? ""),
       git_tag: r.git_tag ? String(r.git_tag) : null,
+      commit_subject: r.commit_subject ? String(r.commit_subject) : null,
       total_files: Number(r.total_files ?? 0),
       total_sloc: Number(r.total_sloc ?? 0),
       total_lint_issues: Number(r.total_lint_issues ?? 0),

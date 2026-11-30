@@ -18,6 +18,7 @@ import type {
   FileMetric,
   SymbolSummary,
 } from "../types/city";
+import { BuildingFloorplan } from "./BuildingFloorplan";
 
 interface BuildingDescriptionSectionProps {
   file: FileMetric;
@@ -133,6 +134,10 @@ export function BuildingDescriptionSection({
           )}
         </div>
       </div>
+
+      {description.key_symbols.length > 0 && (
+        <BuildingFloorplan symbols={description.key_symbols} onJumpToSymbol={onJumpToSymbol} />
+      )}
 
       <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.03]">
         <button

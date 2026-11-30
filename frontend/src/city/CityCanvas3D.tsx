@@ -256,6 +256,7 @@ const CityCanvas3D = memo(function CityCanvas3D({
 }: CityCanvas3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<SceneHandle | null>(null);
+  const prevHeightsRef = useRef<Map<string, number>>(new Map());
   const mods = useModifierKeysHeld();
   const [activeDragMode, setActiveDragMode] = useState<CanvasDragMode | null>(null);
   const [hoveredHit, setHoveredHit] = useState<{
@@ -1304,9 +1305,20 @@ const CityCanvas3D = memo(function CityCanvas3D({
       }
     >();
 
+    const prevHeights = prevHeightsRef.current;
+    const nextHeights = new Map<string, number>();
+    let hasHeightChange = false;
+
     const shadowEntries: Array<ReturnType<typeof buildingFootprint3D>> = [];
     for (const f of files) {
       const fp = buildingFootprint3D(f);
+      nextHeights.set(f.file_path, fp.h);
+      if (
+        prevHeights.size > 0 &&
+        Math.abs(fp.h - (prevHeights.get(f.file_path) ?? fp.h * 0.15)) > 0.25
+      ) {
+        hasHeightChange = true;
+      }
       if (f.building_archetype !== "park_stadium") {
         shadowEntries.push(fp);
       }
@@ -1323,6 +1335,20 @@ const CityCanvas3D = memo(function CityCanvas3D({
         group.entries.push({ file: f, part, fp, ori });
       }
     }
+
+    const shouldTween = prevHeights.size > 0 && files.length > 0 && hasHeightChange;
+    const oldHeights = prevHeights;
+    prevHeightsRef.current = nextHeights;
+
+    const animBatches: Array<{
+      mesh: THREE.InstancedMesh;
+      entries: Array<{
+        file: FileMetric;
+        part: BuildingBlockPart;
+        fp: ReturnType<typeof buildingFootprint3D>;
+        ori: ReturnType<typeof lotOrientation>;
+      }>;
+    }> = [];
 
     const dummy = new THREE.Object3D();
     if (shadowEntries.length > 0) {
@@ -1374,12 +1400,15 @@ const CityCanvas3D = memo(function CityCanvas3D({
       }
       const mesh = new THREE.InstancedMesh(geom, material, entries.length);
 
-      entries.forEach(({ part, fp, ori }, idx) => {
+      entries.forEach(({ file, part, fp, ori }, idx) => {
+        const startH = shouldTween
+          ? (oldHeights.get(file.file_path) ?? Math.max(0.8, fp.h * 0.15))
+          : fp.h;
         const t = computeBlockPartTransform(
           part,
           ori.localW,
           ori.localD,
-          fp.h,
+          startH,
           0.12,
           fp.cx,
           fp.cz,
@@ -1401,9 +1430,56 @@ const CityCanvas3D = memo(function CityCanvas3D({
         mesh,
         entries: entries.map(({ file, part }) => ({ file, part })),
       });
+      if (shouldTween) {
+        animBatches.push({ mesh, entries });
+      }
     }
 
     h.updateBuildingColors();
+
+    if (!shouldTween || animBatches.length === 0) return;
+
+    let tweenRaf = 0;
+    const startMs = performance.now();
+    const stepTween = (now: number) => {
+      tweenRaf = 0;
+      const t = Math.min(1, Math.max(0, (now - startMs) / 260));
+      const ease = 1 - (1 - t) * (1 - t) * (1 - t);
+      for (const batch of animBatches) {
+        batch.entries.forEach(({ file, part, fp, ori }, idx) => {
+          const fromH = oldHeights.get(file.file_path) ?? Math.max(0.8, fp.h * 0.15);
+          const curH = t >= 1 ? fp.h : fromH + (fp.h - fromH) * ease;
+          const tr = computeBlockPartTransform(
+            part,
+            ori.localW,
+            ori.localD,
+            curH,
+            0.12,
+            fp.cx,
+            fp.cz,
+            ori.rotY,
+          );
+          dummy.position.set(tr.x, tr.y, tr.z);
+          dummy.rotation.set(0, ori.rotY, 0);
+          dummy.scale.set(tr.sx, tr.sy, tr.sz);
+          dummy.updateMatrix();
+          batch.mesh.setMatrixAt(idx, dummy.matrix);
+        });
+        batch.mesh.instanceMatrix.needsUpdate = true;
+        if (t >= 1) {
+          batch.mesh.computeBoundingSphere();
+          batch.mesh.computeBoundingBox();
+        }
+      }
+      h.requestRender();
+      if (t < 1 && typeof document !== "undefined" && !document.hidden) {
+        tweenRaf = requestAnimationFrame(stepTween);
+      }
+    };
+    tweenRaf = requestAnimationFrame(stepTween);
+    return () => {
+      if (tweenRaf !== 0) cancelAnimationFrame(tweenRaf);
+    };
   }, [files]);
 
   // Building tint & selection highlight updates (no geometry rebuild)

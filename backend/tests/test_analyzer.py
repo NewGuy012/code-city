@@ -46,12 +46,13 @@ def test_polyglot_pipeline_analyzes_all_four_languages_and_writes_ducklake(tmp_p
         pfx = lake.schema_prefix("acme", "poly_city")
 
         snaps = con.execute(
-            f"SELECT snapshot_idx, git_tag, total_files, to_json(language_breakdown)::VARCHAR "
-            f"FROM {pfx}.snapshots ORDER BY snapshot_idx;"
+            f"SELECT snapshot_idx, git_tag, total_files, to_json(language_breakdown)::VARCHAR, "
+            f"commit_subject FROM {pfx}.snapshots ORDER BY snapshot_idx;"
         ).fetchall()
         assert len(snaps) == 3
         assert snaps[0][1] == "v0.1.0"
         assert snaps[-1][1] == "v0.2.0"
+        assert isinstance(snaps[-1][4], str) and len(snaps[-1][4]) > 0
 
         latest_idx = snaps[-1][0]
         files = con.execute(

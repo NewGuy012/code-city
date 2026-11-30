@@ -109,6 +109,7 @@ export interface RenderStaticCityArgs {
   streetRoutes?: StreetRouteRibbon[];
   trees?: CityTree[];
   exploredFiles?: ReadonlySet<string>;
+  heightOverrides?: ReadonlyMap<string, number>;
   dockHitsOut?: HitDock[];
 }
 
@@ -553,26 +554,33 @@ function drawWindowBands(
   bd: number,
   height: number,
   timeOfDay: TimeOfDay,
+  symbolCount = 0,
 ): void {
   const zoom = proj.zoom;
   if (zoom < 0.85 || height <= 14) return;
-  const floors = Math.min(7, Math.max(2, Math.floor(height / 10)));
+  const closeup = zoom >= 1.45 && symbolCount >= 2;
+  const floors = closeup
+    ? Math.min(7, Math.max(2, Math.min(symbolCount, Math.floor(height / 8))))
+    : Math.min(7, Math.max(2, Math.floor(height / 10)));
   ctx.strokeStyle =
     timeOfDay === "night"
       ? "rgba(253, 224, 71, 0.78)"
       : timeOfDay === "golden"
         ? "rgba(254, 240, 138, 0.58)"
-        : "rgba(224, 242, 254, 0.34)";
+        : closeup
+          ? "rgba(224, 242, 254, 0.48)"
+          : "rgba(224, 242, 254, 0.34)";
   ctx.lineWidth = Math.max(0.8, 1.05 * zoom);
   const vx = proj.viewX >= 0 ? bx + bw : bx;
   const vz = proj.viewZ >= 0 ? bz + bd : bz;
+  const inset = closeup ? 0.04 : 0.14;
   ctx.beginPath();
   for (let fl = 1; fl < floors; fl++) {
     const fy = height * (fl / floors) * zoom;
-    const pA = proj.project(bx + bw * 0.14, vz, fy);
-    const pB = proj.project(bx + bw * 0.86, vz, fy);
-    const pC = proj.project(vx, bz + bd * 0.14, fy);
-    const pD = proj.project(vx, bz + bd * 0.86, fy);
+    const pA = proj.project(bx + bw * inset, vz, fy);
+    const pB = proj.project(bx + bw * (1 - inset), vz, fy);
+    const pC = proj.project(vx, bz + bd * inset, fy);
+    const pD = proj.project(vx, bz + bd * (1 - inset), fy);
     ctx.moveTo(pA.x, pA.y);
     ctx.lineTo(pB.x, pB.y);
     ctx.moveTo(pC.x, pC.y);
@@ -721,7 +729,7 @@ function drawBlockBuilding(
 
   drawIsoPrism(ctx, proj, bx, bz, bw, bd, 0, height * zoom, effPal, stroke, strokeW);
   if (!isBlackout) {
-    drawWindowBands(ctx, proj, bx, bz, bw, bd, height, timeOfDay);
+    drawWindowBands(ctx, proj, bx, bz, bw, bd, height, timeOfDay, file.symbol_count);
   }
 
   for (const crown of ROOFTOP_CROWNS[arch] ?? []) {
@@ -1099,6 +1107,7 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
     streetRoutes = [],
     trees = [],
     exploredFiles,
+    heightOverrides,
     dockHitsOut,
   } = args;
 
@@ -1248,7 +1257,7 @@ export function renderStaticCityLayer(args: RenderStaticCityArgs): HitBuilding[]
     const bd = Math.min(rawD, rawW * 3.2);
     const bx = file.layout_x + (file.layout_w - bw) * 0.5;
     const bz = file.layout_z + (file.layout_d - bd) * 0.5;
-    const heightVal = computeBuildingHeight(file);
+    const heightVal = heightOverrides?.get(file.file_path) ?? computeBuildingHeight(file);
     return { file, bx, bz, bw, bd, heightVal };
   });
 
