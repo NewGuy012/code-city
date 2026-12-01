@@ -8,8 +8,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from codecity.analyzer.plugins.base import safe_read_text
-from codecity.models import District, FileMetric
+from codecity.fs_utils import safe_read_text
 
 _HTML_TAG_RE = re.compile(
     r"</?(?:div|p|a|img|h[1-6]|br|hr|span|strong|em|b|i|code|pre|ul|ol|li|table|thead|tbody|tr|td|th|center)\b[^>]*>",
@@ -284,39 +283,3 @@ def match_doc_for_file(docs_ctx: RepoDocsContext, file_path: str) -> str | None:
     if len(stem) >= 4 and stem.lower() not in _GENERIC_STEMS:
         return _summarize_doc_for_keyword(combined, stem)
     return None
-
-
-def enrich_head_districts(
-    repo_path: Path,
-    districts: list[District],
-    docs_ctx: RepoDocsContext | None = None,
-) -> None:
-    """Enrich district blurbs on HEAD from README/docs markdown."""
-    ctx = docs_ctx or extract_repo_docs_context(repo_path)
-    if not ctx.combined_docs.strip():
-        return
-
-    for dist in districts:
-        leaf = dist.district_path.split("/")[-1]
-        if len(leaf) < 3:
-            continue
-        blurb = _summarize_doc_for_keyword(ctx.combined_docs, leaf)
-        if blurb and blurb not in dist.summary_blurb:
-            dist.summary_blurb = f"{dist.summary_blurb} — {blurb}"
-
-
-def enrich_head_file_descriptions(
-    docs_ctx: RepoDocsContext,
-    file_metrics: list[FileMetric],
-) -> None:
-    """Attach matched README/docs context to HEAD file descriptions when available."""
-    if not docs_ctx.combined_docs.strip():
-        return
-
-    for fm in file_metrics:
-        match = match_doc_for_file(docs_ctx, fm.file_path)
-        if not match:
-            continue
-        desc = fm.role_signals.get("description")
-        if isinstance(desc, dict) and not desc.get("readme_context"):
-            desc["readme_context"] = match

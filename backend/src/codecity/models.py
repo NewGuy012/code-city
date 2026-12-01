@@ -1,257 +1,336 @@
-"""Pydantic v2 domain models and DuckLake schema contracts for CodeCity."""
+"""Zero-dependency Python 3.12 dataclass domain models and JSON serialization for CodeMetro."""
 
 from __future__ import annotations
 
-from datetime import datetime
-from enum import StrEnum
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from pydantic import BaseModel, Field
+TRANSIT_SCHEMA_VERSION = 1
+
+LINE_PALETTE = (
+    "#06b6d4",  # cyan
+    "#f59e0b",  # amber
+    "#10b981",  # emerald
+    "#f43f5e",  # rose
+    "#8b5cf6",  # violet
+    "#3b82f6",  # blue
+)
 
 
-class ZoneType(StrEnum):
-    """SimCity district zone types mapped from directory subtrees."""
+@dataclass(slots=True)
+class GitSignals:
+    """Rolling 90-day Git churn, bus-factor, and temporal co-change signals for a file."""
 
-    HARBOR_GATES = "harbor_gates"
-    DOWNTOWN_CORE = "downtown_core"
-    VAULTS_RESERVOIR = "vaults_reservoir"
-    INDUSTRIAL_QUARTER = "industrial_quarter"
-    GALLERY_STOREFRONT = "gallery_storefront"
-    CIVIC_UTILITIES = "civic_utilities"
-    GREENBELT_PARKS = "greenbelt_parks"
-    SUPPLY_DOCKS = "supply_docks"
-
-
-class BuildingArchetype(StrEnum):
-    """Ten stylized architectural silhouettes representing module roles."""
-
-    GRAND_TERMINAL = "grand_terminal"
-    CITY_HALL = "city_hall"
-    ARCHIVE_VAULT = "archive_vault"
-    TWIN_SILOS = "twin_silos"
-    FACTORY = "factory"
-    OFFICE_TOWER = "office_tower"
-    GLASS_PAVILION = "glass_pavilion"
-    WATCHTOWER = "watchtower"
-    CIVIC_KIOSK = "civic_kiosk"
-    PARK_STADIUM = "park_stadium"
-
-
-class SymbolSummary(BaseModel):
-    """Compact summary of an exported or top-level code symbol."""
-
-    name: str
-    kind: str
-    exported: bool = True
-    doc: str = ""
-    complexity: int = 1
-    start_line: int = 1
-    end_line: int = 1
-    methods: list[str] = Field(default_factory=list)
-
-
-class BuildingDescription(BaseModel):
-    """Human-friendly + technical description for a single file/building."""
-
-    short_summary: str
-    detailed_overview: str
-    responsibilities: list[str] = Field(default_factory=list)
-    key_symbols: list[SymbolSummary] = Field(default_factory=list)
-    endpoints: list[str] = Field(default_factory=list)
-    endpoints_total: int = 0
-    external_packages: list[str] = Field(default_factory=list)
-    most_complex_symbol: dict[str, Any] | None = None
-    health_notes: list[str] = Field(default_factory=list)
-    readme_context: str | None = None
-    source: str = "ast"
-    model: str | None = None
-
-
-class DistrictGuide(BaseModel):
-    """Plain-English guide card for one neighborhood district."""
-
-    district_path: str
-    display_name: str
-    zone_type: ZoneType
-    plain_label: str
-    summary: str
-    file_count: int = 0
-
-
-class RecommendedStart(BaseModel):
-    """Curated starting building for onboarding a new teammate."""
-
-    file_path: str
-    title: str
-    reason: str
-    archetype: BuildingArchetype
-
-
-class CityBriefing(BaseModel):
-    """High-level Mayor's welcome briefing explaining what the codebase does."""
-
-    repo_name: str
-    headline: str
-    mayor_welcome: str
-    overview: str
-    architecture_summary: str = ""
-    district_guides: list[DistrictGuide] = Field(default_factory=list)
-    recommended_starts: list[RecommendedStart] = Field(default_factory=list)
-    readme_excerpt: str | None = None
-    source: str = "ast"
-    model: str | None = None
-
-
-class AdvisorAlert(BaseModel):
-    severity: str = Field(description="info | warn | critical")
-    icon: str
-    title: str
-    detail: str
-    target_path: str | None = None
-
-
-class Snapshot(BaseModel):
-    snapshot_idx: int
-    commit_sha: str
-    committed_at: datetime
-    git_tag: str | None = None
-    commit_subject: str | None = None
-    total_files: int = 0
-    total_sloc: int = 0
-    total_lint_issues: int = 0
-    language_breakdown: dict[str, int] = Field(default_factory=dict)
-    health_score: float = 100.0
-    health_grade: str = "A"
-    city_archetype_title: str = "Sunlit Civic Metropolis"
-    advisor_alerts: list[AdvisorAlert] = Field(default_factory=list)
-    city_briefing: CityBriefing | None = None
-
-
-class District(BaseModel):
-    snapshot_idx: int
-    district_path: str
-    display_name: str
-    zone_type: ZoneType
-    bounds_x: float
-    bounds_z: float
-    bounds_w: float
-    bounds_d: float
-    file_count: int = 0
-    avg_health: float = 100.0
-    summary_blurb: str = ""
-
-
-class FileMetric(BaseModel):
-    snapshot_idx: int
-    file_path: str
-    district_path: str
-    language: str
-    zone_type: ZoneType
-    building_archetype: BuildingArchetype
-    role_confidence: float = 0.75
-    role_signals: dict[str, Any] = Field(default_factory=dict)
-    sloc: int = 0
-    symbol_count: int = 0
-    max_complexity: int = 1
-    type_or_doc_ratio: float = 0.0
-    lint_issue_count: int = 0
-    format_drift: bool = False
-    lint_by_category: dict[str, int] = Field(default_factory=dict)
     churn_90d: int = 0
     bugfix_commits_90d: int = 0
     distinct_authors_90d: int = 0
-    hotspot_score: float = 0.0
-    condition_flags: dict[str, Any] = Field(default_factory=dict)
-    layout_x: float = 0.0
-    layout_z: float = 0.0
-    layout_w: float = 1.0
-    layout_d: float = 1.0
+    cochange_files: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> GitSignals:
+        if not isinstance(data, dict):
+            return cls()
+        return cls(
+            churn_90d=int(data.get("churn_90d") or 0),
+            bugfix_commits_90d=int(data.get("bugfix_commits_90d") or 0),
+            distinct_authors_90d=int(data.get("distinct_authors_90d") or 0),
+            cochange_files=[str(x) for x in (data.get("cochange_files") or [])],
+        )
 
 
-class FileImport(BaseModel):
-    snapshot_idx: int
+@dataclass(slots=True)
+class SymbolNode:
+    """Tree-sitter extracted symbol definition inside a repository file."""
+
+    id: str
+    file_path: str
+    name: str
+    kind: str
+    exported: bool
+    start_line: int
+    end_line: int
+    complexity: int = 1
+    signature: str = ""
+    doc: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SymbolNode:
+        return cls(
+            id=str(data["id"]),
+            file_path=str(data["file_path"]),
+            name=str(data["name"]),
+            kind=str(data["kind"]),
+            exported=bool(data.get("exported", False)),
+            start_line=int(data.get("start_line", 1)),
+            end_line=int(data.get("end_line", 1)),
+            complexity=int(data.get("complexity", 1)),
+            signature=str(data.get("signature", "")),
+            doc=str(data.get("doc", "")),
+        )
+
+
+@dataclass(slots=True)
+class CallEdge:
+    """Directed dependency edge connecting symbols or files across the repository."""
+
+    source_symbol: str
+    target_symbol: str
     source_file: str
     target_file: str
+    kind: str
+    line: int = 0
+    label: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CallEdge:
+        return cls(
+            source_symbol=str(data.get("source_symbol", "")),
+            target_symbol=str(data.get("target_symbol", "")),
+            source_file=str(data["source_file"]),
+            target_file=str(data["target_file"]),
+            kind=str(data.get("kind", "call")),
+            line=int(data.get("line", 0)),
+            label=str(data.get("label", "")),
+        )
 
 
-class CochangePair(BaseModel):
-    snapshot_idx: int
-    file_a: str
-    file_b: str
-    shared_commits: int
-    coupling_ratio: float
+@dataclass(slots=True)
+class CodeWindow:
+    """Focused, non-sensitive code excerpt with spotlighted symbol line range."""
 
-
-class ExternalDep(BaseModel):
-    snapshot_idx: int
-    ecosystem: str
-    package_name: str
-    version: str = ""
-    is_direct: bool = True
-
-
-class LintDiagnostic(BaseModel):
-    snapshot_idx: int
     file_path: str
-    linter: str
-    line: int
-    col: int
-    rule_code: str
-    category: str
-    message: str
-    fixable: bool = False
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    language: str
+    start_line: int
+    end_line: int
+    highlight_start: int
+    highlight_end: int
+    code: str
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> CodeWindow | None:
+        if not isinstance(data, dict):
+            return None
+        return cls(
+            file_path=str(data["file_path"]),
+            language=str(data.get("language", "other")),
+            start_line=int(data.get("start_line", 1)),
+            end_line=int(data.get("end_line", 1)),
+            highlight_start=int(data.get("highlight_start", 1)),
+            highlight_end=int(data.get("highlight_end", 1)),
+            code=str(data.get("code", "")),
+        )
 
 
-class Annotation(BaseModel):
-    annotation_id: str
+@dataclass(slots=True)
+class LocalStop:
+    """Expandable helper, data model, callee, or linked test nested under an Express station."""
+
+    symbol_id: str
     file_path: str
-    author: str
-    tag: str = "note"
-    body: str
-    created_at: datetime
+    name: str
+    kind: str
+    relation: str
+    start_line: int
+    end_line: int
+    summary: str
+    snippet: CodeWindow | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> LocalStop:
+        return cls(
+            symbol_id=str(data.get("symbol_id", "")),
+            file_path=str(data["file_path"]),
+            name=str(data["name"]),
+            kind=str(data.get("kind", "fn")),
+            relation=str(data.get("relation", "helper")),
+            start_line=int(data.get("start_line", 1)),
+            end_line=int(data.get("end_line", 1)),
+            summary=str(data.get("summary", "")),
+            snippet=CodeWindow.from_dict(data.get("snippet")),
+        )
 
 
-class RepoRef(BaseModel):
+@dataclass(slots=True)
+class StationStop:
+    """One Express station along a Transit Line, sharing `id` across intersecting lines."""
+
+    id: str
+    step_index: int
+    title: str
+    file_path: str
+    symbol_id: str | None
+    symbol_name: str
+    start_line: int
+    end_line: int
+    role: str
+    input_summary: str
+    transform_summary: str
+    output_summary: str
+    narrative: str
+    edge_to_next: str | None = None
+    local_stops: list[LocalStop] = field(default_factory=list)
+    snippet: CodeWindow | None = None
+    git_signals: GitSignals = field(default_factory=GitSignals)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> StationStop:
+        return cls(
+            id=str(data["id"]),
+            step_index=int(data.get("step_index", 0)),
+            title=str(data.get("title", "")),
+            file_path=str(data["file_path"]),
+            symbol_id=(str(data["symbol_id"]) if data.get("symbol_id") is not None else None),
+            symbol_name=str(data.get("symbol_name", "")),
+            start_line=int(data.get("start_line", 1)),
+            end_line=int(data.get("end_line", 1)),
+            role=str(data.get("role", "service")),
+            input_summary=str(data.get("input_summary", "")),
+            transform_summary=str(data.get("transform_summary", "")),
+            output_summary=str(data.get("output_summary", "")),
+            narrative=str(data.get("narrative", "")),
+            edge_to_next=(
+                str(data["edge_to_next"]) if data.get("edge_to_next") is not None else None
+            ),
+            local_stops=[LocalStop.from_dict(ls) for ls in (data.get("local_stops") or [])],
+            snippet=CodeWindow.from_dict(data.get("snippet")),
+            git_signals=GitSignals.from_dict(data.get("git_signals")),
+        )
+
+
+@dataclass(slots=True)
+class TransitLine:
+    """One core user journey or data pipeline synthesized for codebase onboarding."""
+
+    id: str
+    name: str
+    code: str
+    color: str
+    summary: str
+    trigger: str
+    stops: list[StationStop] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TransitLine:
+        return cls(
+            id=str(data["id"]),
+            name=str(data["name"]),
+            code=str(data.get("code", "L1")),
+            color=str(data.get("color", LINE_PALETTE[0])),
+            summary=str(data.get("summary", "")),
+            trigger=str(data.get("trigger", "")),
+            stops=[StationStop.from_dict(st) for st in (data.get("stops") or [])],
+        )
+
+
+@dataclass(slots=True)
+class FileEntry:
+    """Indexed repository file entry for the Station Yard / File Index and graph BFS."""
+
+    file_path: str
+    language: str
+    sloc: int
+    symbol_count: int
+    is_test: bool
+    summary: str
+    line_ids: list[str] = field(default_factory=list)
+    imports: list[str] = field(default_factory=list)
+    imported_by: list[str] = field(default_factory=list)
+    git_signals: GitSignals = field(default_factory=GitSignals)
+    symbols: list[SymbolNode] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> FileEntry:
+        return cls(
+            file_path=str(data["file_path"]),
+            language=str(data.get("language", "other")),
+            sloc=int(data.get("sloc", 0)),
+            symbol_count=int(data.get("symbol_count", 0)),
+            is_test=bool(data.get("is_test", False)),
+            summary=str(data.get("summary", "")),
+            line_ids=[str(x) for x in (data.get("line_ids") or [])],
+            imports=[str(x) for x in (data.get("imports") or [])],
+            imported_by=[str(x) for x in (data.get("imported_by") or [])],
+            git_signals=GitSignals.from_dict(data.get("git_signals")),
+            symbols=[SymbolNode.from_dict(sym) for sym in (data.get("symbols") or [])],
+        )
+
+
+@dataclass(slots=True)
+class RepoSummary:
+    """Catalog metadata and high-level architecture summary for an analyzed repository."""
+
     owner: str
     repo: str
-    schema_path: str
-    repo_url_or_path: str
-    latest_snapshot_idx: int = 0
-    latest_grade: str = "A"
-    latest_title: str = "Sunlit Civic Metropolis"
-    total_snapshots: int = 0
-    total_files: int = 0
-
-
-class FixDiffResult(BaseModel):
-    file_path: str
-    linter: str
-    has_changes: bool
-    diff: str
-    message: str = ""
-
-
-class AnalyzeRequest(BaseModel):
+    name: str
     source: str
-    owner: str | None = None
-    repo: str | None = None
-    max_keyframes: int = Field(default=16, ge=1, le=120)
-    semantic: bool = True
-    llm_mode: str = Field(default="auto", pattern=r"^(auto|head|lazy|off)$")
-    workers: int = Field(default=4, ge=1, le=16)
+    commit_sha: str
+    committed_at: str
+    analyzed_at: str
+    repo_kind: str
+    overview: str
+    architecture_summary: str = ""
+    total_files: int = 0
+    total_sloc: int = 0
+    line_count: int = 0
+    station_count: int = 0
+    language_breakdown: dict[str, int] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RepoSummary:
+        raw_langs = data.get("language_breakdown") or {}
+        return cls(
+            owner=str(data["owner"]),
+            repo=str(data["repo"]),
+            name=str(data.get("name", data["repo"])),
+            source=str(data.get("source", "")),
+            commit_sha=str(data.get("commit_sha", "HEAD")),
+            committed_at=str(data.get("committed_at", "")),
+            analyzed_at=str(data.get("analyzed_at", "")),
+            repo_kind=str(data.get("repo_kind", "library")),
+            overview=str(data.get("overview", "")),
+            architecture_summary=str(data.get("architecture_summary", "")),
+            total_files=int(data.get("total_files", 0)),
+            total_sloc=int(data.get("total_sloc", 0)),
+            line_count=int(data.get("line_count", 0)),
+            station_count=int(data.get("station_count", 0)),
+            language_breakdown={str(k): int(v) for k, v in raw_langs.items()},
+        )
 
 
-class SandboxAction(BaseModel):
-    action_id: str
-    action_seq: int = 1
-    session_id: str = "default"
-    author: str = "mayor"
-    tool: str
-    target_path: str
-    secondary_path: str | None = None
-    district_path: str
-    summary: str
-    velocity_cost: int = 0
-    active: bool = True
-    created_at: datetime
+@dataclass(slots=True)
+class TransitBundle:
+    """Complete HEAD transit map, call graph, and file index bundle for a repository."""
+
+    schema_version: int
+    repo: RepoSummary
+    lines: list[TransitLine]
+    files: list[FileEntry]
+    edges: list[CallEdge]
+    llm_source: str = "ast"
+    llm_model: str | None = None
+    bundled_sources: dict[str, str] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TransitBundle:
+        raw_sources = data.get("bundled_sources")
+        bundled_sources = (
+            {str(k): str(v) for k, v in raw_sources.items()}
+            if isinstance(raw_sources, dict)
+            else None
+        )
+        return cls(
+            schema_version=int(data.get("schema_version", TRANSIT_SCHEMA_VERSION)),
+            repo=RepoSummary.from_dict(data["repo"]),
+            lines=[TransitLine.from_dict(ln) for ln in (data.get("lines") or [])],
+            files=[FileEntry.from_dict(fe) for fe in (data.get("files") or [])],
+            edges=[CallEdge.from_dict(ed) for ed in (data.get("edges") or [])],
+            llm_source=str(data.get("llm_source", "ast")),
+            llm_model=(str(data["llm_model"]) if data.get("llm_model") is not None else None),
+            bundled_sources=bundled_sources,
+        )

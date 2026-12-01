@@ -1,4 +1,4 @@
-"""SQLite WAL content-addressed cache for LLM-generated briefings and building summaries."""
+"""SQLite WAL content-addressed cache for LLM-generated transit narratives."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "transit-v1"
 
 
 def hash_text(text: str) -> str:
@@ -94,7 +94,7 @@ class LlmSummaryCache:
         content_hash: str,
         context_hash: str = "",
         *,
-        preferred_providers: tuple[str, ...] = ("llamacpp", "gemini"),
+        preferred_providers: tuple[str, ...] = ("llamacpp", "openai_compat", "gemini"),
     ) -> tuple[str, str, dict[str, Any]] | None:
         """Fetch cached LLM output for matching content across providers, honoring preference."""
         with self._lock, self._connect() as con:
