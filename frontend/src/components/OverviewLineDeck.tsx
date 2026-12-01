@@ -24,7 +24,6 @@ export function OverviewLineDeck({
 
   return (
     <section className="h-full flex flex-col border-t md:border-t-0 md:border-l border-slate-800/90 bg-slate-950/95 backdrop-blur-md overflow-hidden">
-      {/* Compact Repo Summary + Language Mix */}
       <div className="shrink-0 border-b border-slate-800/80 px-4 py-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
@@ -57,7 +56,6 @@ export function OverviewLineDeck({
         )}
       </div>
 
-      {/* Scrollable Vertical Column of Line Cards */}
       <div className="flex-1 min-h-0 overflow-y-auto metro-scrollbar p-3">
         {lines.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-400">

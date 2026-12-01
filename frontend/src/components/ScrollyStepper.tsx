@@ -17,9 +17,9 @@ interface ScrollyStepperProps {
   activeStepIndex: number;
   activeLocalStopId: string | null;
   blastRadius: BlastRadiusResult | null;
-  onStepVisibleOrClick: (stepIndex: number, fromObserver: boolean) => void;
+  onStepVisibleOrClick: (stepIndex: number) => void;
   onSelectLocalStop: (stepIndex: number, localStop: LocalStop) => void;
-  onToggleBlastRadius: (filePath: string, symbolId?: string | null) => void;
+  onToggleBlastRadius: (filePath: string) => void;
   onInspectFile: (filePath: string) => void;
 }
 
@@ -54,10 +54,11 @@ export function ScrollyStepper({
   const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const ignoreObserverUntilRef = useRef<number>(0);
   const lastProgrammaticStepRef = useRef<number>(-1);
+  const activeStepRef = useRef(activeStepIndex);
+  activeStepRef.current = activeStepIndex;
 
   const [expandedLocals, setExpandedLocals] = useState<Record<string, boolean>>({});
 
-  // Scroll card into view when activeStepIndex changes via strip click or keyboard
   useEffect(() => {
     if (lastProgrammaticStepRef.current === activeStepIndex) return;
     const el = cardRefs.current[activeStepIndex];
@@ -67,7 +68,6 @@ export function ScrollyStepper({
     }
   }, [activeStepIndex, line.id]);
 
-  // IntersectionObserver sync as the reader scrolls through cards
   useEffect(() => {
     const root = scrollContainerRef.current;
     if (!root) return;
@@ -86,9 +86,9 @@ export function ScrollyStepper({
             bestIdx = idx;
           }
         }
-        if (bestIdx >= 0 && bestIdx !== activeStepIndex) {
+        if (bestIdx >= 0 && bestIdx !== activeStepRef.current) {
           lastProgrammaticStepRef.current = bestIdx;
-          onStepVisibleOrClick(bestIdx, true);
+          onStepVisibleOrClick(bestIdx);
         }
       },
       {
@@ -103,7 +103,7 @@ export function ScrollyStepper({
     });
 
     return () => observer.disconnect();
-  }, [line.id, line.stops.length, activeStepIndex, onStepVisibleOrClick]);
+  }, [line.id, line.stops.length, onStepVisibleOrClick]);
 
   const toggleLocals = (stopId: string) => {
     setExpandedLocals((prev) => ({ ...prev, [stopId]: !prev[stopId] }));
@@ -114,7 +114,6 @@ export function ScrollyStepper({
       ref={scrollContainerRef}
       className="h-full min-w-0 overflow-y-auto overflow-x-hidden metro-scrollbar px-4 py-4 space-y-3 bg-[#070b14]"
     >
-      {/* Line Header Card */}
       <div className="min-w-0 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3.5">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <span
@@ -131,7 +130,6 @@ export function ScrollyStepper({
         </div>
       </div>
 
-      {/* Express Stop Cards */}
       {line.stops.map((stop: StationStop, idx: number) => {
         const isActive = idx === activeStepIndex;
         const localsExpanded = Boolean(expandedLocals[stop.id]);
@@ -147,7 +145,7 @@ export function ScrollyStepper({
               data-step-index={idx}
               onClick={() => {
                 lastProgrammaticStepRef.current = -1;
-                onStepVisibleOrClick(idx, false);
+                onStepVisibleOrClick(idx);
               }}
               className={`min-w-0 rounded-xl border p-4 cursor-pointer transition-all ${
                 isActive
@@ -163,7 +161,6 @@ export function ScrollyStepper({
                   : undefined
               }
             >
-              {/* Station Title & Role */}
               <div className="flex items-start justify-between gap-2 min-w-0">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap min-w-0">
@@ -197,7 +194,7 @@ export function ScrollyStepper({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onToggleBlastRadius(stop.file_path, stop.symbol_id);
+                    onToggleBlastRadius(stop.file_path);
                   }}
                   className={`shrink-0 inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
                     isBlastTarget
@@ -211,7 +208,6 @@ export function ScrollyStepper({
                 </button>
               </div>
 
-              {/* In -> Does -> Out Telemetry Grid */}
               <div className="mt-3 rounded-lg border border-slate-800/90 bg-slate-950/70 p-2.5 grid grid-cols-[52px_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
                 <span className="font-mono text-[10.5px] font-bold uppercase text-cyan-400">
                   In
@@ -229,12 +225,10 @@ export function ScrollyStepper({
                 <span className="min-w-0 break-words text-slate-200">{stop.output_summary}</span>
               </div>
 
-              {/* Walkthrough Narrative */}
               <p className="mt-2.5 text-xs leading-relaxed text-slate-300 break-words">
                 {stop.narrative}
               </p>
 
-              {/* Git Signals Strip */}
               {(stop.git_signals.churn_90d > 0 ||
                 stop.git_signals.distinct_authors_90d > 0 ||
                 stop.git_signals.cochange_files.length > 0) && (
@@ -281,7 +275,6 @@ export function ScrollyStepper({
                 </div>
               )}
 
-              {/* Expandable Local Stops (Helpers, Data Models, Tests) */}
               {stop.local_stops.length > 0 && (
                 <div className="mt-3 pt-2.5 border-t border-slate-800/70">
                   <button
@@ -349,7 +342,6 @@ export function ScrollyStepper({
               )}
             </div>
 
-            {/* Transition Connector to Next Station */}
             {stop.edge_to_next && idx < line.stops.length - 1 && (
               <div className="flex items-center gap-2 pl-5 py-0.5 text-[11px] font-mono text-slate-400 min-w-0">
                 <ArrowDown className="w-3.5 h-3.5 shrink-0" style={{ color: line.color }} />

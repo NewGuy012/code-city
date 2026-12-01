@@ -1,6 +1,69 @@
 import { describe, expect, test } from "bun:test";
+import { buildRepoFileUri } from "./editorLinks";
 import { computeBlastRadius, findShortestRoute } from "./graphAlgorithms";
-import type { TransitBundle } from "./types";
+import type { CallEdge, FileEntry, StationStop, TransitBundle } from "./types";
+
+const EMPTY_GIT = {
+  churn_90d: 0,
+  bugfix_commits_90d: 0,
+  distinct_authors_90d: 0,
+  cochange_files: [],
+};
+
+function makeStop(id: string, stepIndex: number, filePath: string): StationStop {
+  return {
+    id,
+    step_index: stepIndex,
+    title: id.split("::")[1] || id,
+    file_path: filePath,
+    symbol_id: id,
+    symbol_name: id.split("::")[1] || id,
+    start_line: 1,
+    end_line: 10,
+    role: "service",
+    input_summary: "in",
+    transform_summary: "does",
+    output_summary: "out",
+    narrative: "stop",
+    edge_to_next: null,
+    local_stops: [],
+    snippet: null,
+    git_signals: EMPTY_GIT,
+  };
+}
+
+function makeFile(filePath: string, imports: string[] = [], isTest = false): FileEntry {
+  return {
+    file_path: filePath,
+    language: filePath.endsWith(".py") ? "python" : "typescript",
+    sloc: 20,
+    symbol_count: 1,
+    is_test: isTest,
+    summary: filePath,
+    line_ids: isTest ? [] : ["line_1"],
+    imports,
+    imported_by: [],
+    git_signals: EMPTY_GIT,
+    symbols: [],
+  };
+}
+
+function makeEdge(
+  sourceFile: string,
+  targetFile: string,
+  kind: CallEdge["kind"],
+  label: string,
+): CallEdge {
+  return {
+    source_symbol: `${sourceFile}::fn`,
+    target_symbol: `${targetFile}::fn`,
+    source_file: sourceFile,
+    target_file: targetFile,
+    kind,
+    line: 1,
+    label,
+  };
+}
 
 function makeTestBundle(): TransitBundle {
   return {
@@ -15,11 +78,10 @@ function makeTestBundle(): TransitBundle {
       analyzed_at: "2026-06-01T00:00:00Z",
       repo_kind: "fullstack",
       overview: "Demo app",
-      architecture_summary: "Two lines",
       total_files: 5,
-      total_sloc: 120,
+      total_sloc: 100,
       line_count: 1,
-      station_count: 4,
+      station_count: 3,
       language_breakdown: { typescript: 2, python: 3 },
     },
     lines: [
@@ -31,210 +93,24 @@ function makeTestBundle(): TransitBundle {
         summary: "UI to DB",
         trigger: "POST /api/analyze",
         stops: [
-          {
-            id: "web/App.tsx::App",
-            step_index: 0,
-            title: "App",
-            file_path: "web/App.tsx",
-            symbol_id: "web/App.tsx::App",
-            symbol_name: "App",
-            start_line: 1,
-            end_line: 10,
-            role: "ui",
-            input_summary: "click",
-            transform_summary: "triggers fetch",
-            output_summary: "POST",
-            narrative: "UI root",
-            edge_to_next: "calls analyze()",
-            local_stops: [],
-            snippet: null,
-            git_signals: {
-              churn_90d: 1,
-              bugfix_commits_90d: 0,
-              distinct_authors_90d: 1,
-              cochange_files: [],
-            },
-          },
-          {
-            id: "api/server.py::handle",
-            step_index: 1,
-            title: "Handle",
-            file_path: "api/server.py",
-            symbol_id: "api/server.py::handle",
-            symbol_name: "handle",
-            start_line: 1,
-            end_line: 10,
-            role: "handler",
-            input_summary: "req",
-            transform_summary: "runs core",
-            output_summary: "json",
-            narrative: "HTTP handler",
-            edge_to_next: "calls run()",
-            local_stops: [],
-            snippet: null,
-            git_signals: {
-              churn_90d: 2,
-              bugfix_commits_90d: 0,
-              distinct_authors_90d: 1,
-              cochange_files: [],
-            },
-          },
-          {
-            id: "core/store.py::save",
-            step_index: 2,
-            title: "Save",
-            file_path: "core/store.py",
-            symbol_id: "core/store.py::save",
-            symbol_name: "save",
-            start_line: 1,
-            end_line: 10,
-            role: "data",
-            input_summary: "row",
-            transform_summary: "writes json",
-            output_summary: "path",
-            narrative: "Persists",
-            edge_to_next: null,
-            local_stops: [],
-            snippet: null,
-            git_signals: {
-              churn_90d: 3,
-              bugfix_commits_90d: 1,
-              distinct_authors_90d: 1,
-              cochange_files: [],
-            },
-          },
+          makeStop("web/App.tsx::App", 0, "web/App.tsx"),
+          makeStop("api/server.py::handle", 1, "api/server.py"),
+          makeStop("core/store.py::save", 2, "core/store.py"),
         ],
       },
     ],
     files: [
-      {
-        file_path: "web/App.tsx",
-        language: "typescript",
-        sloc: 30,
-        symbol_count: 1,
-        is_test: false,
-        summary: "UI",
-        line_ids: ["line_1"],
-        imports: ["web/client.ts"],
-        imported_by: [],
-        git_signals: {
-          churn_90d: 1,
-          bugfix_commits_90d: 0,
-          distinct_authors_90d: 1,
-          cochange_files: [],
-        },
-        symbols: [],
-      },
-      {
-        file_path: "web/client.ts",
-        language: "typescript",
-        sloc: 20,
-        symbol_count: 1,
-        is_test: false,
-        summary: "Client",
-        line_ids: [],
-        imports: [],
-        imported_by: ["web/App.tsx"],
-        git_signals: {
-          churn_90d: 1,
-          bugfix_commits_90d: 0,
-          distinct_authors_90d: 1,
-          cochange_files: [],
-        },
-        symbols: [],
-      },
-      {
-        file_path: "api/server.py",
-        language: "python",
-        sloc: 30,
-        symbol_count: 1,
-        is_test: false,
-        summary: "Server",
-        line_ids: ["line_1"],
-        imports: ["core/store.py"],
-        imported_by: [],
-        git_signals: {
-          churn_90d: 2,
-          bugfix_commits_90d: 0,
-          distinct_authors_90d: 1,
-          cochange_files: [],
-        },
-        symbols: [],
-      },
-      {
-        file_path: "core/store.py",
-        language: "python",
-        sloc: 25,
-        symbol_count: 1,
-        is_test: false,
-        summary: "Store",
-        line_ids: ["line_1"],
-        imports: [],
-        imported_by: ["api/server.py"],
-        git_signals: {
-          churn_90d: 3,
-          bugfix_commits_90d: 1,
-          distinct_authors_90d: 1,
-          cochange_files: [],
-        },
-        symbols: [],
-      },
-      {
-        file_path: "tests/test_server.py",
-        language: "python",
-        sloc: 15,
-        symbol_count: 1,
-        is_test: true,
-        summary: "Tests",
-        line_ids: [],
-        imports: ["api/server.py"],
-        imported_by: [],
-        git_signals: {
-          churn_90d: 1,
-          bugfix_commits_90d: 0,
-          distinct_authors_90d: 1,
-          cochange_files: [],
-        },
-        symbols: [],
-      },
+      makeFile("web/App.tsx", ["web/client.ts"]),
+      makeFile("web/client.ts"),
+      makeFile("api/server.py", ["core/store.py"]),
+      makeFile("core/store.py"),
+      makeFile("tests/test_server.py", ["api/server.py"], true),
     ],
     edges: [
-      {
-        source_symbol: "web/App.tsx::App",
-        target_symbol: "web/client.ts::postJob",
-        source_file: "web/App.tsx",
-        target_file: "web/client.ts",
-        kind: "call",
-        line: 4,
-        label: "postJob",
-      },
-      {
-        source_symbol: "web/client.ts::postJob",
-        target_symbol: "api/server.py::handle",
-        source_file: "web/client.ts",
-        target_file: "api/server.py",
-        kind: "http_seam",
-        line: 7,
-        label: "POST /api/jobs",
-      },
-      {
-        source_symbol: "api/server.py::handle",
-        target_symbol: "core/store.py::save",
-        source_file: "api/server.py",
-        target_file: "core/store.py",
-        kind: "call",
-        line: 8,
-        label: "save",
-      },
-      {
-        source_symbol: "tests/test_server.py::test_handle",
-        target_symbol: "api/server.py::handle",
-        source_file: "tests/test_server.py",
-        target_file: "api/server.py",
-        kind: "test_link",
-        line: 1,
-        label: "tests",
-      },
+      makeEdge("web/App.tsx", "web/client.ts", "call", "postJob"),
+      makeEdge("web/client.ts", "api/server.py", "http_seam", "POST /api/jobs"),
+      makeEdge("api/server.py", "core/store.py", "call", "save"),
+      makeEdge("tests/test_server.py", "api/server.py", "test_link", "tests"),
     ],
     llm_source: "ast",
     llm_model: null,
@@ -242,10 +118,9 @@ function makeTestBundle(): TransitBundle {
   };
 }
 
-describe("graphAlgorithms", () => {
+describe("graphAlgorithms & editorLinks", () => {
   test("computeBlastRadius traverses upstream callers, downstream callees, and linked tests", () => {
-    const bundle = makeTestBundle();
-    const res = computeBlastRadius(bundle, "api/server.py");
+    const res = computeBlastRadius(makeTestBundle(), "api/server.py");
 
     expect(res.upstreamDepths["web/client.ts"]).toBe(1);
     expect(res.upstreamDepths["web/App.tsx"]).toBe(2);
@@ -254,11 +129,9 @@ describe("graphAlgorithms", () => {
     expect(res.linkedTests).toEqual(["tests/test_server.py"]);
   });
 
-  test("findShortestRoute finds directed multi-hop path across http_seam", () => {
+  test("findShortestRoute finds directed multi-hop path and undirected fallback", () => {
     const bundle = makeTestBundle();
     const route = findShortestRoute(bundle, "web/App.tsx", "core/store.py");
-
-    expect(route).not.toBeNull();
     expect(route?.directed).toBe(true);
     expect(route?.hops.map((h) => h.kind)).toEqual(["call", "http_seam", "call"]);
     expect(route?.hops.map((h) => h.toFile)).toEqual([
@@ -266,5 +139,16 @@ describe("graphAlgorithms", () => {
       "api/server.py",
       "core/store.py",
     ]);
+
+    const rev = findShortestRoute(bundle, "core/store.py", "web/App.tsx");
+    expect(rev?.directed).toBe(false);
+    expect(rev?.hops).toHaveLength(3);
+  });
+
+  test("buildRepoFileUri encodes segments and omits links without repo root", () => {
+    expect(buildRepoFileUri("vscode", null, "/work/my repo", "src/a#1.ts", 12)).toBe(
+      "vscode://file/work/my%20repo/src/a%231.ts:12",
+    );
+    expect(buildRepoFileUri("cursor", null, "", "src/a.ts", 1)).toBeNull();
   });
 });

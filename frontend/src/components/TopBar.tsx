@@ -65,7 +65,6 @@ export function TopBar({
 
   return (
     <header className="h-11 shrink-0 border-b border-slate-800/80 bg-slate-950/95 px-3 flex items-center justify-between gap-3 backdrop-blur-md z-30">
-      {/* Left: Brand + Repo Context */}
       <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
@@ -131,7 +130,6 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right: Primary Navigation Tools + Overflow Settings */}
       <div className="flex items-center gap-1.5 shrink-0">
         {activeRepo && (
           <>

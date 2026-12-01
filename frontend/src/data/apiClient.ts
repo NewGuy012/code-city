@@ -1,5 +1,6 @@
 import type {
   AnalyzeProgressEvent,
+  CodeWindow,
   HealthStatus,
   RepoSummary,
   SourceFilePayload,
@@ -27,11 +28,30 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       const errBody = (await resp.json()) as { detail?: string };
       if (errBody?.detail) detail = errBody.detail;
     } catch {
-      // ignore non-JSON error body
+      // non-JSON error body
     }
     throw new Error(detail);
   }
   return (await resp.json()) as T;
+}
+
+function postJson<T>(url: string, body?: unknown): Promise<T> {
+  return requestJson<T>(url, {
+    method: "POST",
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
+function excerptPayload(filePath: string, snippet: CodeWindow): SourceFilePayload {
+  return {
+    file_path: filePath,
+    abs_path: null,
+    language: snippet.language,
+    content: snippet.code,
+    lines: snippet.end_line,
+    is_excerpt: true,
+  };
 }
 
 export async function detectStaticBundle(): Promise<{
@@ -57,7 +77,7 @@ export async function detectStaticBundle(): Promise<{
   }
 }
 
-export async function getHealth(): Promise<HealthStatus> {
+export function getHealth(): Promise<HealthStatus> {
   return requestJson<HealthStatus>("/api/health");
 }
 
@@ -76,11 +96,11 @@ export async function sendHeartbeat(clientId: string, closing = false): Promise<
   }).catch(() => {});
 }
 
-export async function listRepos(): Promise<RepoSummary[]> {
+export function listRepos(): Promise<RepoSummary[]> {
   return requestJson<RepoSummary[]>("/api/repos");
 }
 
-export async function getRepoBundle(owner: string, repo: string): Promise<TransitBundle> {
+export function getRepoBundle(owner: string, repo: string): Promise<TransitBundle> {
   return requestJson<TransitBundle>(
     `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
   );
@@ -109,25 +129,11 @@ export async function getFileSource(
       for (const ln of activeBundle.lines) {
         for (const st of ln.stops) {
           if (st.file_path === filePath && st.snippet) {
-            return {
-              file_path: filePath,
-              abs_path: null,
-              language: st.snippet.language,
-              content: st.snippet.code,
-              lines: st.snippet.end_line,
-              is_excerpt: true,
-            };
+            return excerptPayload(filePath, st.snippet);
           }
           for (const ls of st.local_stops) {
             if (ls.file_path === filePath && ls.snippet) {
-              return {
-                file_path: filePath,
-                abs_path: null,
-                language: ls.snippet.language,
-                content: ls.snippet.code,
-                lines: ls.snippet.end_line,
-                is_excerpt: true,
-              };
+              return excerptPayload(filePath, ls.snippet);
             }
           }
         }
@@ -143,18 +149,14 @@ export async function getFileSource(
   );
 }
 
-export async function startAnalyze(params: {
+export function startAnalyze(params: {
   source: string;
   owner?: string;
   repo?: string;
   semantic?: boolean;
   llm_mode?: "auto" | "off";
 }): Promise<{ job_id: string; owner: string; repo: string }> {
-  return requestJson<{ job_id: string; owner: string; repo: string }>("/api/analyze", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  return postJson("/api/analyze", params);
 }
 
 export function subscribeJobEvents(
@@ -180,14 +182,13 @@ export function subscribeJobEvents(
         onError(evt.message || "Analysis failed");
       }
     } catch {
-      // ignore malformed event chunk
+      // malformed SSE payload
     }
   });
 
   es.onerror = () => {
     if (finished) return;
     es.close();
-    // Fallback poll once in case SSE closed right after completion
     void requestJson<{
       status: string;
       error?: string | null;
@@ -205,10 +206,8 @@ export function subscribeJobEvents(
             repo: job.repo,
           };
           onDone({ ...last, owner: job.owner, repo: job.repo });
-        } else if (job.status === "failed") {
-          onError(job.error || "Analysis failed");
         } else {
-          onError("Lost connection to analysis stream");
+          onError(job.status === "failed" ? job.error || "Analysis failed" : "Lost stream");
         }
       })
       .catch(() => onError("Lost connection to analysis stream"));
@@ -220,7 +219,7 @@ export function subscribeJobEvents(
   };
 }
 
-export async function exportRepoBundle(
+export function exportRepoBundle(
   owner: string,
   repo: string,
   includeSource = false,
@@ -231,13 +230,9 @@ export async function exportRepoBundle(
   badge_path: string;
   transit_map_path: string;
 }> {
-  return requestJson("/api/export", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ owner, repo, include_source: includeSource }),
-  });
+  return postJson("/api/export", { owner, repo, include_source: includeSource });
 }
 
 export async function shutdownServer(): Promise<void> {
-  await requestJson<{ status: string }>("/api/shutdown", { method: "POST" });
+  await postJson<{ status: string }>("/api/shutdown");
 }

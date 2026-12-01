@@ -23,7 +23,6 @@ export interface SymbolNode {
   exported: boolean;
   start_line: number;
   end_line: number;
-  complexity: number;
   signature: string;
   doc: string;
 }
@@ -114,7 +113,6 @@ export interface RepoSummary {
   analyzed_at: string;
   repo_kind: RepoKind;
   overview: string;
-  architecture_summary: string;
   total_files: number;
   total_sloc: number;
   line_count: number;
@@ -150,7 +148,6 @@ export interface HealthStatus {
   llm_enabled: boolean;
   llm_provider: string | null;
   llm_model: string | null;
-  llm_fallback_provider: string | null;
 }
 
 export interface AnalyzeProgressEvent {
@@ -163,21 +160,17 @@ export interface AnalyzeProgressEvent {
 
 export interface BlastRadiusResult {
   targetFile: string;
-  targetSymbol?: string | null;
   upstreamDepths: Record<string, number>;
   downstreamDepths: Record<string, number>;
   upstreamFiles: string[];
   downstreamFiles: string[];
   affectedLineIds: string[];
-  affectedStationIds: string[];
   linkedTests: string[];
 }
 
 export interface RouteHop {
   fromFile: string;
   toFile: string;
-  fromSymbol: string;
-  toSymbol: string;
   kind: EdgeKind;
   label: string;
   line: number;

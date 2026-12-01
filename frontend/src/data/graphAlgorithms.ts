@@ -9,14 +9,10 @@ function bfsDepths(
   const queue: Array<[string, number]> = [[start, 0]];
   const visited = new Set<string>([start]);
 
-  while (queue.length > 0) {
-    const nextItem = queue.shift();
-    if (!nextItem) break;
-    const [cur, depth] = nextItem;
+  for (let head = 0; head < queue.length; head += 1) {
+    const [cur, depth] = queue[head];
     if (depth >= maxDepth) continue;
-    const neighbors = adjacency.get(cur);
-    if (!neighbors) continue;
-    for (const nxt of neighbors) {
+    for (const nxt of adjacency.get(cur) ?? []) {
       if (visited.has(nxt)) continue;
       visited.add(nxt);
       depths[nxt] = depth + 1;
@@ -26,10 +22,7 @@ function bfsDepths(
   return depths;
 }
 
-function buildFileAdjacency(
-  bundle: TransitBundle,
-  { includeTests = false }: { includeTests?: boolean } = {},
-): {
+function buildFileAdjacency(bundle: TransitBundle): {
   forward: Map<string, Set<string>>;
   reverse: Map<string, Set<string>>;
   testLinksByTarget: Map<string, Set<string>>;
@@ -53,22 +46,16 @@ function buildFileAdjacency(
         testLinksByTarget.set(edge.target_file, new Set());
       }
       testLinksByTarget.get(edge.target_file)?.add(edge.source_file);
-      if (includeTests) {
-        addDir(edge.source_file, edge.target_file);
-      }
       continue;
     }
-    if (!includeTests && (testFiles.has(edge.source_file) || testFiles.has(edge.target_file))) {
-      continue;
-    }
+    if (testFiles.has(edge.source_file) || testFiles.has(edge.target_file)) continue;
     addDir(edge.source_file, edge.target_file);
   }
 
   for (const fe of bundle.files) {
-    if (!includeTests && fe.is_test) continue;
+    if (fe.is_test) continue;
     for (const imp of fe.imports) {
-      if (!includeTests && testFiles.has(imp)) continue;
-      addDir(fe.file_path, imp);
+      if (!testFiles.has(imp)) addDir(fe.file_path, imp);
     }
   }
 
@@ -76,47 +63,28 @@ function buildFileAdjacency(
 }
 
 /**
- * Compute upstream callers (who depends on `targetFile`) and downstream dependencies
- * (what `targetFile` triggers/relies on), plus affected Transit Lines and linked tests.
+ * Compute upstream callers, downstream dependencies, affected Transit Lines, and linked tests.
  */
 export function computeBlastRadius(
   bundle: TransitBundle,
   targetFile: string,
-  targetSymbol?: string | null,
   maxDepth = 3,
 ): BlastRadiusResult {
-  const { forward, reverse, testLinksByTarget } = buildFileAdjacency(bundle, {
-    includeTests: false,
-  });
+  const { forward, reverse, testLinksByTarget } = buildFileAdjacency(bundle);
 
-  // Upstream callers = files that transitively call/import `targetFile` (reverse graph)
   const upstreamDepths = bfsDepths(targetFile, reverse, maxDepth);
-  // Downstream impact = files that `targetFile` calls/imports/triggers (forward graph)
   const downstreamDepths = bfsDepths(targetFile, forward, maxDepth);
 
-  const upstreamFiles = Object.keys(upstreamDepths).sort(
-    (a, b) => upstreamDepths[a] - upstreamDepths[b] || a.localeCompare(b),
-  );
-  const downstreamFiles = Object.keys(downstreamDepths).sort(
-    (a, b) => downstreamDepths[a] - downstreamDepths[b] || a.localeCompare(b),
-  );
+  const byDepthThenName = (depths: Record<string, number>) =>
+    Object.keys(depths).sort((a, b) => depths[a] - depths[b] || a.localeCompare(b));
+
+  const upstreamFiles = byDepthThenName(upstreamDepths);
+  const downstreamFiles = byDepthThenName(downstreamDepths);
 
   const impactedSet = new Set<string>([targetFile, ...upstreamFiles, ...downstreamFiles]);
-  const affectedLineIds: string[] = [];
-  const affectedStationIds = new Set<string>();
-
-  for (const line of bundle.lines) {
-    let touchesLine = false;
-    for (const stop of line.stops) {
-      if (impactedSet.has(stop.file_path)) {
-        touchesLine = true;
-        affectedStationIds.add(stop.id);
-      }
-    }
-    if (touchesLine) {
-      affectedLineIds.push(line.id);
-    }
-  }
+  const affectedLineIds = bundle.lines
+    .filter((line) => line.stops.some((stop) => impactedSet.has(stop.file_path)))
+    .map((line) => line.id);
 
   const tests = new Set<string>();
   for (const f of impactedSet) {
@@ -127,13 +95,11 @@ export function computeBlastRadius(
 
   return {
     targetFile,
-    targetSymbol,
     upstreamDepths,
     downstreamDepths,
     upstreamFiles,
     downstreamFiles,
     affectedLineIds,
-    affectedStationIds: Array.from(affectedStationIds),
     linkedTests: Array.from(tests).sort(),
   };
 }
@@ -141,13 +107,50 @@ export function computeBlastRadius(
 function edgeWeight(edge: CallEdge): number {
   if (edge.kind === "http_seam") return 0;
   if (edge.kind === "call") return 1;
-  if (edge.kind === "import") return 2;
-  return 3;
+  return edge.kind === "import" ? 2 : 3;
+}
+
+function bfsPath(
+  fromFile: string,
+  toFile: string,
+  neighborsOf: (file: string) => Array<{ next: string; edge: CallEdge }>,
+): RouteHop[] | null {
+  const queue: string[] = [fromFile];
+  const parent = new Map<string, { prev: string; edge: CallEdge }>();
+  const visited = new Set<string>([fromFile]);
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head];
+    if (cur === toFile) {
+      const path: RouteHop[] = [];
+      let node = toFile;
+      while (node !== fromFile) {
+        const step = parent.get(node);
+        if (!step) break;
+        path.push({
+          fromFile: step.prev,
+          toFile: node,
+          kind: step.edge.kind,
+          label: step.edge.label,
+          line: step.edge.line,
+        });
+        node = step.prev;
+      }
+      return path.reverse();
+    }
+    for (const item of neighborsOf(cur)) {
+      if (visited.has(item.next)) continue;
+      visited.add(item.next);
+      parent.set(item.next, { prev: cur, edge: item.edge });
+      queue.push(item.next);
+    }
+  }
+  return null;
 }
 
 /**
- * Find the shortest dependency route from `fromFile` to `toFile` using BFS across
- * `call`, `http_seam`, and `import` edges (falling back to undirected if no directed path exists).
+ * Find the shortest dependency route from `fromFile` to `toFile` across `call`, `http_seam`,
+ * and `import` edges, falling back to an undirected link if no directed path exists.
  */
 export function findShortestRoute(
   bundle: TransitBundle,
@@ -159,29 +162,33 @@ export function findShortestRoute(
     return { fromFile, toFile, directed: true, hops: [] };
   }
 
-  const outEdges = new Map<string, CallEdge[]>();
+  const outEdges = new Map<string, Array<{ next: string; edge: CallEdge }>>();
   const undirEdges = new Map<string, Array<{ next: string; edge: CallEdge }>>();
 
-  const addOut = (src: string, edge: CallEdge) => {
-    if (!outEdges.has(src)) outEdges.set(src, []);
-    outEdges.get(src)?.push(edge);
+  const pushAdj = (
+    map: Map<string, Array<{ next: string; edge: CallEdge }>>,
+    key: string,
+    next: string,
+    edge: CallEdge,
+  ) => {
+    const list = map.get(key) ?? [];
+    list.push({ next, edge });
+    map.set(key, list);
   };
-  const addUndir = (a: string, b: string, edge: CallEdge) => {
-    if (!undirEdges.has(a)) undirEdges.set(a, []);
-    undirEdges.get(a)?.push({ next: b, edge });
+
+  const addEdge = (edge: CallEdge) => {
+    pushAdj(outEdges, edge.source_file, edge.target_file, edge);
+    pushAdj(undirEdges, edge.source_file, edge.target_file, edge);
+    pushAdj(undirEdges, edge.target_file, edge.source_file, edge);
   };
 
   for (const edge of bundle.edges) {
-    if (edge.source_file === edge.target_file) continue;
-    addOut(edge.source_file, edge);
-    addUndir(edge.source_file, edge.target_file, edge);
-    addUndir(edge.target_file, edge.source_file, edge);
+    if (edge.source_file !== edge.target_file) addEdge(edge);
   }
-
   for (const fe of bundle.files) {
     for (const imp of fe.imports) {
       if (imp === fe.file_path) continue;
-      const synth: CallEdge = {
+      addEdge({
         source_symbol: `${fe.file_path}::__module__`,
         target_symbol: `${imp}::__module__`,
         source_file: fe.file_path,
@@ -189,93 +196,18 @@ export function findShortestRoute(
         kind: "import",
         line: 1,
         label: "imports",
-      };
-      addOut(fe.file_path, synth);
-      addUndir(fe.file_path, imp, synth);
-      addUndir(imp, fe.file_path, synth);
+      });
     }
   }
 
   for (const list of outEdges.values()) {
-    list.sort((a, b) => edgeWeight(a) - edgeWeight(b));
+    list.sort((a, b) => edgeWeight(a.edge) - edgeWeight(b.edge));
   }
 
-  const runDirectedBfs = (): RouteHop[] | null => {
-    const queue: string[] = [fromFile];
-    const parent = new Map<string, { prev: string; edge: CallEdge }>();
-    const visited = new Set<string>([fromFile]);
-
-    while (queue.length > 0) {
-      const cur = queue.shift();
-      if (!cur) break;
-      if (cur === toFile) {
-        const path: RouteHop[] = [];
-        let node = toFile;
-        while (node !== fromFile) {
-          const step = parent.get(node);
-          if (!step) break;
-          path.push({
-            fromFile: step.prev,
-            toFile: node,
-            fromSymbol: step.edge.source_symbol,
-            toSymbol: step.edge.target_symbol,
-            kind: step.edge.kind,
-            label: step.edge.label,
-            line: step.edge.line,
-          });
-          node = step.prev;
-        }
-        return path.reverse();
-      }
-      for (const edge of outEdges.get(cur) ?? []) {
-        if (visited.has(edge.target_file)) continue;
-        visited.add(edge.target_file);
-        parent.set(edge.target_file, { prev: cur, edge });
-        queue.push(edge.target_file);
-      }
-    }
-    return null;
-  };
-
-  const directedHops = runDirectedBfs();
+  const directedHops = bfsPath(fromFile, toFile, (f) => outEdges.get(f) ?? []);
   if (directedHops) {
     return { fromFile, toFile, directed: true, hops: directedHops };
   }
-
-  // Fallback undirected BFS so structural links still surface even in reverse order
-  const queue: string[] = [fromFile];
-  const parent = new Map<string, { prev: string; edge: CallEdge }>();
-  const visited = new Set<string>([fromFile]);
-
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    if (!cur) break;
-    if (cur === toFile) {
-      const path: RouteHop[] = [];
-      let node = toFile;
-      while (node !== fromFile) {
-        const step = parent.get(node);
-        if (!step) break;
-        path.push({
-          fromFile: step.prev,
-          toFile: node,
-          fromSymbol: step.edge.source_symbol,
-          toSymbol: step.edge.target_symbol,
-          kind: step.edge.kind,
-          label: step.edge.label,
-          line: step.edge.line,
-        });
-        node = step.prev;
-      }
-      return { fromFile, toFile, directed: false, hops: path.reverse() };
-    }
-    for (const item of undirEdges.get(cur) ?? []) {
-      if (visited.has(item.next)) continue;
-      visited.add(item.next);
-      parent.set(item.next, { prev: cur, edge: item.edge });
-      queue.push(item.next);
-    }
-  }
-
-  return null;
+  const undirHops = bfsPath(fromFile, toFile, (f) => undirEdges.get(f) ?? []);
+  return undirHops ? { fromFile, toFile, directed: false, hops: undirHops } : null;
 }

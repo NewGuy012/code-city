@@ -15,6 +15,66 @@ function filterFileEntries(fileIndex: FileEntry[], q: string): FileEntry[] {
     .slice(0, 8);
 }
 
+interface FilePickerProps {
+  label: string;
+  query: string;
+  selectedFile: string;
+  fileIndex: FileEntry[];
+  onQueryChange: (nextQuery: string) => void;
+  onSelectFile: (filePath: string) => void;
+}
+
+function FilePicker({
+  label,
+  query,
+  selectedFile,
+  fileIndex,
+  onQueryChange,
+  onSelectFile,
+}: FilePickerProps) {
+  const matches = useMemo(() => filterFileEntries(fileIndex, query), [fileIndex, query]);
+
+  return (
+    <div className="space-y-1.5">
+      <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+        {label}
+      </label>
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => {
+            const val = e.target.value;
+            onQueryChange(val);
+            const exact = fileIndex.find((f) => f.file_path === val);
+            if (exact) onSelectFile(exact.file_path);
+          }}
+          placeholder="Search file or symbol..."
+          className="w-full rounded-lg border border-slate-700 bg-slate-900 pl-8 pr-3 py-1.5 text-xs text-white focus:border-cyan-500 focus:outline-none font-mono"
+        />
+      </div>
+      {query !== selectedFile && matches.length > 0 && (
+        <div className="rounded-lg border border-slate-800 bg-slate-950 max-h-36 overflow-y-auto metro-scrollbar divide-y divide-slate-800/60">
+          {matches.map((f) => (
+            <button
+              key={f.file_path}
+              type="button"
+              onClick={() => {
+                onSelectFile(f.file_path);
+                onQueryChange(f.file_path);
+              }}
+              className="w-full text-left px-2.5 py-1.5 text-[11px] font-mono text-slate-200 hover:bg-slate-800 truncate"
+            >
+              {f.file_path}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface RouteFinderModalProps {
   bundle: TransitBundle;
   activeRoute: RouteResult | null;
@@ -46,18 +106,10 @@ export function RouteFinderModal({
   const [fromFile, setFromFile] = useState(defaultFrom);
   const [toFile, setToFile] = useState(defaultTo);
 
-  const fileIndex = useMemo(() => bundle.files, [bundle.files]);
-
-  const fromMatches = useMemo(
-    () => filterFileEntries(fileIndex, fromQuery),
-    [fromQuery, fileIndex],
+  const computedRoute = useMemo(
+    () => (fromFile && toFile ? findShortestRoute(bundle, fromFile, toFile) : null),
+    [bundle, fromFile, toFile],
   );
-  const toMatches = useMemo(() => filterFileEntries(fileIndex, toQuery), [toQuery, fileIndex]);
-
-  const computedRoute = useMemo(() => {
-    if (!fromFile || !toFile) return null;
-    return findShortestRoute(bundle, fromFile, toFile);
-  }, [bundle, fromFile, toFile]);
 
   const swapEndpoints = () => {
     setFromFile(toFile);
@@ -93,44 +145,15 @@ export function RouteFinderModal({
         </div>
 
         <div className="p-4 space-y-4 overflow-y-auto metro-scrollbar">
-          {/* Source & Target Pickers */}
           <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2 items-start">
-            <div className="space-y-1.5">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Origin (A)
-              </label>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
-                <input
-                  type="text"
-                  value={fromQuery}
-                  onChange={(e) => {
-                    setFromQuery(e.target.value);
-                    const exact = fileIndex.find((f) => f.file_path === e.target.value);
-                    if (exact) setFromFile(exact.file_path);
-                  }}
-                  placeholder="Search file or symbol..."
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 pl-8 pr-3 py-1.5 text-xs text-white focus:border-cyan-500 focus:outline-none font-mono"
-                />
-              </div>
-              {fromQuery !== fromFile && fromMatches.length > 0 && (
-                <div className="rounded-lg border border-slate-800 bg-slate-950 max-h-36 overflow-y-auto metro-scrollbar divide-y divide-slate-800/60">
-                  {fromMatches.map((f) => (
-                    <button
-                      key={f.file_path}
-                      type="button"
-                      onClick={() => {
-                        setFromFile(f.file_path);
-                        setFromQuery(f.file_path);
-                      }}
-                      className="w-full text-left px-2.5 py-1.5 text-[11px] font-mono text-slate-200 hover:bg-slate-800 truncate"
-                    >
-                      {f.file_path}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <FilePicker
+              label="Origin (A)"
+              query={fromQuery}
+              selectedFile={fromFile}
+              fileIndex={bundle.files}
+              onQueryChange={setFromQuery}
+              onSelectFile={setFromFile}
+            />
 
             <button
               type="button"
@@ -141,45 +164,16 @@ export function RouteFinderModal({
               <ArrowRightLeft className="w-3.5 h-3.5" />
             </button>
 
-            <div className="space-y-1.5">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Destination (B)
-              </label>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
-                <input
-                  type="text"
-                  value={toQuery}
-                  onChange={(e) => {
-                    setToQuery(e.target.value);
-                    const exact = fileIndex.find((f) => f.file_path === e.target.value);
-                    if (exact) setToFile(exact.file_path);
-                  }}
-                  placeholder="Search file or symbol..."
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 pl-8 pr-3 py-1.5 text-xs text-white focus:border-cyan-500 focus:outline-none font-mono"
-                />
-              </div>
-              {toQuery !== toFile && toMatches.length > 0 && (
-                <div className="rounded-lg border border-slate-800 bg-slate-950 max-h-36 overflow-y-auto metro-scrollbar divide-y divide-slate-800/60">
-                  {toMatches.map((f) => (
-                    <button
-                      key={f.file_path}
-                      type="button"
-                      onClick={() => {
-                        setToFile(f.file_path);
-                        setToQuery(f.file_path);
-                      }}
-                      className="w-full text-left px-2.5 py-1.5 text-[11px] font-mono text-slate-200 hover:bg-slate-800 truncate"
-                    >
-                      {f.file_path}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <FilePicker
+              label="Destination (B)"
+              query={toQuery}
+              selectedFile={toFile}
+              fileIndex={bundle.files}
+              onQueryChange={setToQuery}
+              onSelectFile={setToFile}
+            />
           </div>
 
-          {/* Computed Hops */}
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
             {!computedRoute ? (
               <div className="py-6 text-center text-xs text-slate-400">

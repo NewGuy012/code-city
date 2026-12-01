@@ -34,7 +34,6 @@ export function DockedLineStrip({
 
   return (
     <div className="shrink-0 border-b border-slate-800/90 bg-slate-950/95 px-3 py-2 flex items-center justify-between gap-3">
-      {/* Left: Back & Line Info */}
       <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
@@ -62,9 +61,7 @@ export function DockedLineStrip({
         </div>
       </div>
 
-      {/* Center: Compact Live Schematic Strip */}
       <div className="relative flex-1 max-w-3xl mx-2 px-4 py-1">
-        {/* Track Coordinate Frame */}
         <div className="relative h-7 mx-3">
           <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-slate-800" />
           <div
@@ -75,7 +72,6 @@ export function DockedLineStrip({
             }}
           />
 
-          {/* Gliding Packet Dot */}
           {stops.length > 0 && (
             <div
               className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 pointer-events-none z-20 transition-all duration-300 ease-out"
@@ -90,7 +86,6 @@ export function DockedLineStrip({
             </div>
           )}
 
-          {/* Stations */}
           {stops.map((st, idx) => {
             const isActive = idx === activeStepIndex;
             const isVisited = idx < activeStepIndex;
@@ -122,7 +117,6 @@ export function DockedLineStrip({
                   />
                 </button>
 
-                {/* Transfer Hub Jump Pills */}
                 {hubs.length > 0 && (
                   <div className="absolute -bottom-4 flex items-center gap-0.5">
                     {hubs.slice(0, 2).map((other) => (
@@ -146,7 +140,6 @@ export function DockedLineStrip({
         </div>
       </div>
 
-      {/* Right: Keyboard Stepper Controls */}
       <div className="flex items-center gap-1.5 shrink-0">
         <span className="text-xs font-mono text-slate-400 tabular-nums mr-1">
           {stops.length > 0 ? `${activeStepIndex + 1}/${stops.length}` : "0/0"}

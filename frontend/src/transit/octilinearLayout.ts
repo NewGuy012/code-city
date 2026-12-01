@@ -13,22 +13,17 @@ export interface LayoutStation {
   x: number;
   y: number;
   isHub: boolean;
-  hubLineColors: string[];
   hubLineCodes: string[];
   labelSide: "top" | "bottom";
-  trackProgress: number;
 }
 
 export interface SeamMarker {
   x: number;
   y: number;
-  label: string;
-  lineId: string;
 }
 
 export interface LayoutLine {
   line: TransitLine;
-  rawPoints: Point[];
   polyline: Point[];
   svgPath: string;
   stations: LayoutStation[];
@@ -39,7 +34,6 @@ export interface TransitMapLayout {
   width: number;
   height: number;
   lines: LayoutLine[];
-  hubs: Map<string, { x: number; y: number; colors: string[]; codes: string[]; title: string }>;
 }
 
 const COL_STEP = 164;
@@ -190,27 +184,6 @@ export function pointAtProgress(polyline: Point[], progress: number): Point {
     target -= len;
   }
   return polyline[polyline.length - 1];
-}
-
-function progressForStation(polyline: Point[], target: Point): number {
-  if (polyline.length <= 1) return 0;
-  let total = 0;
-  const cum: number[] = [0];
-  for (let i = 1; i < polyline.length; i += 1) {
-    total += Math.hypot(polyline[i].x - polyline[i - 1].x, polyline[i].y - polyline[i - 1].y);
-    cum.push(total);
-  }
-  if (total < 1e-3) return 0;
-  let bestDist = Infinity;
-  let bestIdx = 0;
-  for (let i = 0; i < polyline.length; i += 1) {
-    const d = Math.hypot(polyline[i].x - target.x, polyline[i].y - target.y);
-    if (d < bestDist) {
-      bestDist = d;
-      bestIdx = i;
-    }
-  }
-  return cum[bestIdx] / total;
 }
 
 function pushUniquePoint(result: Point[], pt: Point): void {
@@ -432,14 +405,13 @@ export function computeOctilinearLayout(
   edges: CallEdge[] = [],
 ): TransitMapLayout {
   if (lines.length === 0) {
-    return { width: 920, height: 420, lines: [], hubs: new Map() };
+    return { width: 920, height: 420, lines: [] };
   }
 
   const maxStops = Math.max(4, ...lines.map((l) => l.stops.length));
   const width = Math.max(920, PAD_X * 2 + (maxStops - 1) * COL_STEP);
   const height = Math.max(380, PAD_Y * 2 + Math.max(1, lines.length - 1) * ROW_STEP + 24);
 
-  // Identify Transfer Hubs
   const stationLines = new Map<string, number[]>();
   for (let lIdx = 0; lIdx < lines.length; lIdx += 1) {
     for (const stop of lines[lIdx].stops) {
@@ -449,17 +421,13 @@ export function computeOctilinearLayout(
     }
   }
 
-  const hubs = new Map<
-    string,
-    { x: number; y: number; colors: string[]; codes: string[]; title: string }
-  >();
+  const hubs = new Map<string, { x: number; y: number; codes: string[] }>();
   const occupiedHubCoords = new Set<string>();
 
   for (const [stId, lineIdxs] of stationLines.entries()) {
     if (lineIdxs.length < 2) continue;
     let sumStep = 0;
     let count = 0;
-    let title = stId;
     for (const lIdx of lineIdxs) {
       const ln = lines[lIdx];
       const stop = ln.stops.find((s) => s.id === stId);
@@ -467,7 +435,6 @@ export function computeOctilinearLayout(
         const denom = Math.max(1, ln.stops.length - 1);
         sumStep += (stop.step_index / denom) * (maxStops - 1);
         count += 1;
-        title = stop.title;
       }
     }
     let col = Math.round(sumStep / Math.max(1, count));
@@ -484,9 +451,7 @@ export function computeOctilinearLayout(
     hubs.set(stId, {
       x: hx,
       y: hy,
-      colors: lineIdxs.map((i) => lines[i].color),
       codes: lineIdxs.map((i) => lines[i].code),
-      title,
     });
   }
 
@@ -494,7 +459,6 @@ export function computeOctilinearLayout(
     edges.filter((e) => e.kind === "http_seam").map((e) => `${e.source_file}->${e.target_file}`),
   );
 
-  // Place stations per line
   const rawAnchorsPerLine: Point[][] = [];
   const stationMetaPerLine: Array<
     Array<{ stop: StationStop; x: number; y: number; isHub: boolean }>
@@ -522,7 +486,6 @@ export function computeOctilinearLayout(
 
   const expandedPerLine = rawAnchorsPerLine.map(expandOctilinearPoints);
   const offsetPolylines = applyCorridorOffsets(expandedPerLine);
-
   const maxX = Math.max(width, ...offsetPolylines.flat().map((p) => p.x + PAD_X));
 
   const layoutLines: LayoutLine[] = lines.map((ln, lIdx) => {
@@ -532,7 +495,6 @@ export function computeOctilinearLayout(
 
     const stations: LayoutStation[] = metas.map((m, sIdx) => {
       const hub = hubs.get(m.stop.id);
-      const labelSide: "top" | "bottom" = sIdx % 2 === 0 ? "bottom" : "top";
       return {
         stop: m.stop,
         lineId: ln.id,
@@ -541,10 +503,8 @@ export function computeOctilinearLayout(
         x: m.x,
         y: m.y,
         isHub: m.isHub,
-        hubLineColors: hub ? hub.colors : [ln.color],
         hubLineCodes: hub ? hub.codes : [ln.code],
-        labelSide,
-        trackProgress: progressForStation(polyline, { x: m.x, y: m.y }),
+        labelSide: sIdx % 2 === 0 ? "bottom" : "top",
       };
     });
 
@@ -558,18 +518,12 @@ export function computeOctilinearLayout(
         /^(GET|POST|PUT|DELETE|PATCH|ROUTE)\s+\//.test(edgeLbl) ||
         httpSeamPairs.has(`${cur.stop.file_path}->${nxt.stop.file_path}`);
       if (isHttp) {
-        seams.push({
-          x: (cur.x + nxt.x) / 2,
-          y: (cur.y + nxt.y) / 2,
-          label: edgeLbl || "HTTP",
-          lineId: ln.id,
-        });
+        seams.push({ x: (cur.x + nxt.x) / 2, y: (cur.y + nxt.y) / 2 });
       }
     }
 
     return {
       line: ln,
-      rawPoints: rawAnchorsPerLine[lIdx],
       polyline,
       svgPath,
       stations,
@@ -581,6 +535,5 @@ export function computeOctilinearLayout(
     width: Math.ceil(maxX),
     height,
     lines: layoutLines,
-    hubs,
   };
 }

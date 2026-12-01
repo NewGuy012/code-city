@@ -5,201 +5,25 @@ export interface CodeToken {
   kind: CodeTokenKind;
 }
 
-const KEYWORDS_BY_LANG: Record<string, Set<string>> = {
-  python: new Set([
-    "and",
-    "as",
-    "assert",
-    "async",
-    "await",
-    "break",
-    "class",
-    "continue",
-    "def",
-    "del",
-    "elif",
-    "else",
-    "except",
-    "False",
-    "finally",
-    "for",
-    "from",
-    "global",
-    "if",
-    "import",
-    "in",
-    "is",
-    "lambda",
-    "None",
-    "nonlocal",
-    "not",
-    "or",
-    "pass",
-    "raise",
-    "return",
-    "True",
-    "try",
-    "while",
-    "with",
-    "yield",
-  ]),
-  typescript: new Set([
-    "as",
-    "async",
-    "await",
-    "break",
-    "case",
-    "catch",
-    "class",
-    "const",
-    "continue",
-    "default",
-    "else",
-    "enum",
-    "export",
-    "extends",
-    "false",
-    "finally",
-    "for",
-    "from",
-    "function",
-    "if",
-    "implements",
-    "import",
-    "in",
-    "interface",
-    "let",
-    "new",
-    "null",
-    "of",
-    "private",
-    "public",
-    "readonly",
-    "return",
-    "static",
-    "switch",
-    "throw",
-    "true",
-    "try",
-    "type",
-    "typeof",
-    "undefined",
-    "var",
-    "void",
-    "while",
-  ]),
-  rust: new Set([
-    "as",
-    "async",
-    "await",
-    "break",
-    "const",
-    "continue",
-    "crate",
-    "else",
-    "enum",
-    "extern",
-    "false",
-    "fn",
-    "for",
-    "if",
-    "impl",
-    "in",
-    "let",
-    "loop",
-    "match",
-    "mod",
-    "move",
-    "mut",
-    "pub",
-    "ref",
-    "return",
-    "self",
-    "Self",
-    "static",
-    "struct",
-    "super",
-    "trait",
-    "true",
-    "type",
-    "unsafe",
-    "use",
-    "where",
-    "while",
-  ]),
-  go: new Set([
-    "break",
-    "case",
-    "chan",
-    "const",
-    "continue",
-    "default",
-    "defer",
-    "else",
-    "fallthrough",
-    "false",
-    "for",
-    "func",
-    "go",
-    "if",
-    "import",
-    "interface",
-    "map",
-    "nil",
-    "package",
-    "range",
-    "return",
-    "select",
-    "struct",
-    "switch",
-    "true",
-    "type",
-    "var",
-  ]),
-  sql: new Set([
-    "ALL",
-    "ALTER",
-    "AND",
-    "AS",
-    "ASC",
-    "BY",
-    "CREATE",
-    "DELETE",
-    "DESC",
-    "DISTINCT",
-    "EXISTS",
-    "FROM",
-    "GROUP",
-    "IF",
-    "IN",
-    "INSERT",
-    "INTO",
-    "JOIN",
-    "LIMIT",
-    "NOT",
-    "NULL",
-    "ON",
-    "OR",
-    "ORDER",
-    "RECURSIVE",
-    "REPLACE",
-    "SELECT",
-    "SET",
-    "TABLE",
-    "UNION",
-    "UPDATE",
-    "VALUES",
-    "VIEW",
-    "WHERE",
-    "WITH",
-  ]),
-};
+const kw = (words: string) => new Set(words.split(" "));
 
-function normalizeLang(language: string): string {
-  const low = language.toLowerCase();
-  if (low === "javascript") return "typescript";
-  return low;
-}
+const KEYWORDS_BY_LANG: Record<string, Set<string>> = {
+  python: kw(
+    "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield",
+  ),
+  typescript: kw(
+    "as async await break case catch class const continue default else enum export extends false finally for from function if implements import in interface let new null of private public readonly return static switch throw true try type typeof undefined var void while",
+  ),
+  rust: kw(
+    "as async await break const continue crate else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while",
+  ),
+  go: kw(
+    "break case chan const continue default defer else fallthrough false for func go if import interface map nil package range return select struct switch true type var",
+  ),
+  sql: kw(
+    "ALL ALTER AND AS ASC BY CREATE DELETE DESC DISTINCT EXISTS FROM GROUP IF IN INSERT INTO JOIN LIMIT NOT NULL ON OR ORDER RECURSIVE REPLACE SELECT SET TABLE UNION UPDATE VALUES VIEW WHERE WITH",
+  ),
+};
 
 function pushToken(tokens: CodeToken[], text: string, kind: CodeTokenKind): void {
   if (!text) return;
@@ -211,48 +35,45 @@ function pushToken(tokens: CodeToken[], text: string, kind: CodeTokenKind): void
   }
 }
 
+function scanDelimited(
+  line: string,
+  start: number,
+  closeSeq: string,
+  kind: CodeTokenKind,
+  tokens: CodeToken[],
+): { nextIndex: number; closed: boolean } {
+  const endIdx = line.indexOf(closeSeq, start);
+  if (endIdx < 0) {
+    pushToken(tokens, line.slice(start), kind);
+    return { nextIndex: line.length, closed: false };
+  }
+  const nextIndex = endIdx + closeSeq.length;
+  pushToken(tokens, line.slice(start, nextIndex), kind);
+  return { nextIndex, closed: true };
+}
+
 export function tokenizeCodeLines(content: string, language: string): CodeToken[][] {
-  const lang = normalizeLang(language);
-  const kw = KEYWORDS_BY_LANG[lang] ?? KEYWORDS_BY_LANG.typescript;
+  const low = language.toLowerCase();
+  const lang = low === "javascript" ? "typescript" : low;
+  const keywords = KEYWORDS_BY_LANG[lang] ?? KEYWORDS_BY_LANG.typescript;
   const isHashComment = lang === "python" || lang === "config" || lang === "markdown";
   const isDashComment = lang === "sql";
   const isSlashComment =
     lang === "typescript" || lang === "rust" || lang === "go" || lang === "css";
 
-  const lines = content.split("\n");
   const out: CodeToken[][] = [];
-  let inBlockComment = false;
-  let pyTripleQuote: '"""' | "'''" | null = null;
+  let pending: { closeSeq: string; kind: CodeTokenKind } | null = null;
 
-  for (const line of lines) {
+  for (const line of content.split("\n")) {
     const tokens: CodeToken[] = [];
     let i = 0;
     const len = line.length;
 
     while (i < len) {
-      if (inBlockComment) {
-        const endIdx = line.indexOf("*/", i);
-        if (endIdx < 0) {
-          pushToken(tokens, line.slice(i), "comment");
-          i = len;
-        } else {
-          pushToken(tokens, line.slice(i, endIdx + 2), "comment");
-          i = endIdx + 2;
-          inBlockComment = false;
-        }
-        continue;
-      }
-
-      if (pyTripleQuote) {
-        const endIdx = line.indexOf(pyTripleQuote, i);
-        if (endIdx < 0) {
-          pushToken(tokens, line.slice(i), "string");
-          i = len;
-        } else {
-          pushToken(tokens, line.slice(i, endIdx + 3), "string");
-          i = endIdx + 3;
-          pyTripleQuote = null;
-        }
+      if (pending) {
+        const res = scanDelimited(line, i, pending.closeSeq, pending.kind, tokens);
+        i = res.nextIndex;
+        if (res.closed) pending = null;
         continue;
       }
 
@@ -261,14 +82,10 @@ export function tokenizeCodeLines(content: string, language: string): CodeToken[
         break;
       }
       if (isSlashComment && line.startsWith("/*", i)) {
-        const endIdx = line.indexOf("*/", i + 2);
-        if (endIdx < 0) {
-          pushToken(tokens, line.slice(i), "comment");
-          inBlockComment = true;
-          break;
-        }
-        pushToken(tokens, line.slice(i, endIdx + 2), "comment");
-        i = endIdx + 2;
+        pushToken(tokens, "/*", "comment");
+        const res = scanDelimited(line, i + 2, "*/", "comment", tokens);
+        i = res.nextIndex;
+        if (!res.closed) pending = { closeSeq: "*/", kind: "comment" };
         continue;
       }
       if (isHashComment && line[i] === "#") {
@@ -282,14 +99,10 @@ export function tokenizeCodeLines(content: string, language: string): CodeToken[
 
       if (lang === "python" && (line.startsWith('"""', i) || line.startsWith("'''", i))) {
         const quote = line.startsWith('"""', i) ? '"""' : "'''";
-        const endIdx = line.indexOf(quote, i + 3);
-        if (endIdx < 0) {
-          pushToken(tokens, line.slice(i), "string");
-          pyTripleQuote = quote;
-          break;
-        }
-        pushToken(tokens, line.slice(i, endIdx + 3), "string");
-        i = endIdx + 3;
+        pushToken(tokens, quote, "string");
+        const res = scanDelimited(line, i + 3, quote, "string", tokens);
+        i = res.nextIndex;
+        if (!res.closed) pending = { closeSeq: quote, kind: "string" };
         continue;
       }
 
@@ -326,13 +139,12 @@ export function tokenizeCodeLines(content: string, language: string): CodeToken[
         if (m) {
           const word = m[0];
           const lookup = lang === "sql" ? word.toUpperCase() : word;
-          if (kw.has(lookup)) {
-            pushToken(tokens, word, "keyword");
-          } else if (word[0] >= "A" && word[0] <= "Z" && /[a-z]/.test(word)) {
-            pushToken(tokens, word, "type");
-          } else {
-            pushToken(tokens, word, "plain");
-          }
+          const kind: CodeTokenKind = keywords.has(lookup)
+            ? "keyword"
+            : word[0] >= "A" && word[0] <= "Z" && /[a-z]/.test(word)
+              ? "type"
+              : "plain";
+          pushToken(tokens, word, kind);
           i += word.length;
           continue;
         }

@@ -2,7 +2,7 @@ import { Check, Copy, ExternalLink, FileCode2, Flame, Maximize2, Minimize2 } fro
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type AppMode, getFileSource } from "../data/apiClient";
 import { type CodeTokenKind, tokenizeCodeLines } from "../data/codeHighlight";
-import { buildEditorUri } from "../data/editorLinks";
+import { buildRepoFileUri } from "../data/editorLinks";
 import type {
   BlastRadiusResult,
   CodeWindow,
@@ -53,6 +53,13 @@ export function SpotlightCodePane({
   const [copied, setCopied] = useState(false);
 
   const highlightAnchorRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,21 +121,29 @@ export function SpotlightCodePane({
     }
   }, [targetFile, highlightStart, viewFullFile, tokenizedLines.length]);
 
-  const editorPath = fullSource?.abs_path ?? targetFile;
-  const editorUri = buildEditorUri(editor, editorPath, highlightStart);
+  const editorUri = buildRepoFileUri(
+    editor,
+    fullSource?.abs_path,
+    mode === "live" ? bundle.repo.source : null,
+    targetFile,
+    highlightStart,
+  );
   const isBlastActive = blastRadius?.targetFile === targetFile;
 
   const handleCopy = () => {
-    if (!activeContent) return;
-    void navigator.clipboard.writeText(activeContent.code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    });
+    if (!activeContent || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(activeContent.code)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => {});
   };
 
   return (
     <div className="h-full w-full min-w-0 flex flex-col bg-[#080d18] border-l border-slate-800/90 overflow-hidden">
-      {/* Code Header */}
       <div className="shrink-0 border-b border-slate-800/90 bg-slate-950/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 max-w-full flex items-center gap-2">
           <FileCode2 className="w-4 h-4 text-cyan-400 shrink-0" />
@@ -195,18 +210,19 @@ export function SpotlightCodePane({
             <span>{copied ? "Copied" : "Copy"}</span>
           </button>
 
-          <a
-            href={editorUri}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 transition"
-            title={`Open ${targetFile}:${highlightStart} in ${editor === "vscode" ? "VS Code" : "Cursor"}`}
-          >
-            <ExternalLink className="w-3 h-3" />
-            <span>Open in {editor === "vscode" ? "VS Code" : "Cursor"}</span>
-          </a>
+          {editorUri && (
+            <a
+              href={editorUri}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 transition"
+              title={`Open ${targetFile}:${highlightStart} in ${editor === "vscode" ? "VS Code" : "Cursor"}`}
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>Open in {editor === "vscode" ? "VS Code" : "Cursor"}</span>
+            </a>
+          )}
         </div>
       </div>
 
-      {/* Blast Radius Summary Banner when active */}
       {isBlastActive && blastRadius && (
         <div className="shrink-0 border-b border-amber-500/25 bg-amber-950/20 px-4 py-2 text-[11px] flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="font-semibold text-amber-300">Blast Radius Active:</span>
@@ -231,7 +247,6 @@ export function SpotlightCodePane({
         </div>
       )}
 
-      {/* Spotlighted Source Code Body */}
       <div className="flex-1 min-w-0 overflow-auto metro-scrollbar p-2 font-mono text-[12.5px] leading-[1.6]">
         {!activeContent ? (
           <div className="p-6 text-center text-xs text-slate-400">

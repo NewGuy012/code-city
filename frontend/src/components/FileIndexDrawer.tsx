@@ -1,7 +1,7 @@
 import { ExternalLink, FileCode2, Flame, FolderTree, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type AppMode } from "../data/apiClient";
-import { buildEditorUri } from "../data/editorLinks";
+import { buildRepoFileUri } from "../data/editorLinks";
 import type { BlastRadiusResult, EditorKind, FileEntry, TransitBundle } from "../data/types";
 import { SpotlightCodePane } from "./SpotlightCodePane";
 
@@ -43,6 +43,10 @@ export function FileIndexDrawer({
       .slice(0, 6);
   }, [bundle.files]);
 
+  const offLineCount = useMemo(
+    () => bundle.files.filter((f) => f.line_ids.length === 0 && !f.is_test).length,
+    [bundle.files],
+  );
   const lineById = useMemo(() => new Map(bundle.lines.map((l) => [l.id, l])), [bundle.lines]);
 
   const filteredFiles = useMemo(() => {
@@ -70,14 +74,12 @@ export function FileIndexDrawer({
         className="w-full max-w-5xl h-full bg-[#070b14] border-l border-slate-800 shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="shrink-0 border-b border-slate-800 px-4 py-3 flex items-center justify-between bg-slate-950">
           <div className="flex items-center gap-2">
             <FolderTree className="w-4 h-4 text-amber-400" />
             <h2 className="text-sm font-bold text-white">Station Yard / File Index</h2>
             <span className="text-xs text-slate-400">
-              {bundle.files.length} files indexed (
-              {bundle.files.filter((f) => f.line_ids.length === 0 && !f.is_test).length} off-line)
+              {bundle.files.length} files indexed ({offLineCount} off-line)
             </span>
           </div>
           <button
@@ -89,7 +91,6 @@ export function FileIndexDrawer({
           </button>
         </div>
 
-        {/* Filter Bar */}
         <div className="shrink-0 border-b border-slate-800/80 px-4 py-2.5 flex flex-wrap items-center gap-2 bg-slate-950/60">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
@@ -153,12 +154,18 @@ export function FileIndexDrawer({
           </div>
         </div>
 
-        {/* Split Body: File List + Quick Code Preview */}
         <div className="flex-1 min-h-0 flex">
           <div className="w-full md:w-[44%] md:shrink-0 min-w-0 border-r border-slate-800 overflow-y-auto overflow-x-hidden metro-scrollbar divide-y divide-slate-800/60">
             {filteredFiles.map((f) => {
               const isSelected = selectedFile?.file_path === f.file_path;
               const isBlast = blastRadius?.targetFile === f.file_path;
+              const editUri = buildRepoFileUri(
+                editor,
+                null,
+                mode === "live" ? bundle.repo.source : null,
+                f.file_path,
+                1,
+              );
               return (
                 <div
                   key={f.file_path}
@@ -220,14 +227,16 @@ export function FileIndexDrawer({
                       <Flame className="w-2.5 h-2.5 text-amber-400" />
                       Blast
                     </button>
-                    <a
-                      href={buildEditorUri(editor, f.file_path, 1)}
-                      onClick={(e) => e.stopPropagation()}
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] border border-slate-800 bg-slate-950 text-cyan-300 hover:border-cyan-500/40"
-                    >
-                      <ExternalLink className="w-2.5 h-2.5" />
-                      Edit
-                    </a>
+                    {editUri && (
+                      <a
+                        href={editUri}
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] border border-slate-800 bg-slate-950 text-cyan-300 hover:border-cyan-500/40"
+                      >
+                        <ExternalLink className="w-2.5 h-2.5" />
+                        Edit
+                      </a>
+                    )}
                   </div>
                 </div>
               );

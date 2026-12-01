@@ -18,7 +18,12 @@ import {
   sendHeartbeat,
   shutdownServer,
 } from "./data/apiClient";
-import { loadPreferredEditor, savePreferredEditor } from "./data/editorLinks";
+import {
+  loadPreferredEditor,
+  readStorage,
+  savePreferredEditor,
+  writeStorage,
+} from "./data/editorLinks";
 import { computeBlastRadius } from "./data/graphAlgorithms";
 import type {
   BlastRadiusResult,
@@ -34,7 +39,7 @@ import { TransitMapSVG } from "./transit/TransitMapSVG";
 
 function loadVisitedStations(owner: string, repo: string): Set<string> {
   try {
-    const raw = window.localStorage.getItem(`codemetro.visited.${owner}/${repo}`);
+    const raw = readStorage(`codemetro.visited.${owner}/${repo}`);
     if (!raw) return new Set();
     const arr = JSON.parse(raw);
     return Array.isArray(arr) ? new Set(arr.map(String)) : new Set();
@@ -44,14 +49,7 @@ function loadVisitedStations(owner: string, repo: string): Set<string> {
 }
 
 function saveVisitedStations(owner: string, repo: string, set: Set<string>): void {
-  try {
-    window.localStorage.setItem(
-      `codemetro.visited.${owner}/${repo}`,
-      JSON.stringify(Array.from(set)),
-    );
-  } catch {
-    // ignore storage errors
-  }
+  writeStorage(`codemetro.visited.${owner}/${repo}`, JSON.stringify(Array.from(set)));
 }
 
 export default function App() {
@@ -89,14 +87,18 @@ export default function App() {
     return () => clearTimeout(id);
   }, [toast]);
 
+  const clearActiveLine = useCallback(() => {
+    setActiveLineId(null);
+    setActiveLocalStop(null);
+  }, []);
+
   const loadRepo = useCallback(
     async (owner: string, repo: string) => {
       try {
         const b = await getRepoBundle(owner, repo);
         setBundle(b);
-        setActiveLineId(null);
+        clearActiveLine();
         setActiveStepIndex(0);
-        setActiveLocalStop(null);
         setBlastRadius(null);
         setActiveRoute(null);
         setVisitedStations(loadVisitedStations(b.repo.owner, b.repo.repo));
@@ -104,7 +106,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : "Failed to load repository", "error");
       }
     },
-    [showToast],
+    [clearActiveLine, showToast],
   );
 
   // Initial bootstrap: Static Export vs Live Mode
@@ -232,11 +234,11 @@ export default function App() {
   );
 
   const handleToggleBlastRadius = useCallback(
-    (filePath: string, symbolId?: string | null) => {
+    (filePath: string) => {
       if (!bundle) return;
       setBlastRadius((cur) => {
         if (cur && cur.targetFile === filePath) return null;
-        return computeBlastRadius(bundle, filePath, symbolId);
+        return computeBlastRadius(bundle, filePath);
       });
     },
     [bundle],
@@ -287,10 +289,7 @@ export default function App() {
         if (showAnalyze) setShowAnalyze(false);
         else if (showRouteFinder) setShowRouteFinder(false);
         else if (showFileIndex) setShowFileIndex(false);
-        else if (activeLineId) {
-          setActiveLineId(null);
-          setActiveLocalStop(null);
-        }
+        else if (activeLineId) clearActiveLine();
         return;
       }
 
@@ -313,6 +312,7 @@ export default function App() {
     showAnalyze,
     showRouteFinder,
     showFileIndex,
+    clearActiveLine,
     handleStepSelect,
   ]);
 
@@ -370,10 +370,7 @@ export default function App() {
         editor={editor}
         exporting={exporting}
         onSelectRepo={(o, r) => void loadRepo(o, r)}
-        onGoOverview={() => {
-          setActiveLineId(null);
-          setActiveLocalStop(null);
-        }}
+        onGoOverview={clearActiveLine}
         onOpenAnalyze={() => setShowAnalyze(true)}
         onOpenRouteFinder={() => setShowRouteFinder(true)}
         onOpenFileIndex={() => setShowFileIndex(true)}
@@ -385,7 +382,6 @@ export default function App() {
         onStopServer={() => void handleStopServer()}
       />
 
-      {/* Main Adaptive Workspace */}
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {loading ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-400">
@@ -421,10 +417,7 @@ export default function App() {
               allLines={bundle.lines}
               activeStepIndex={activeStepIndex}
               onSelectStep={handleStepSelect}
-              onBackOverview={() => {
-                setActiveLineId(null);
-                setActiveLocalStop(null);
-              }}
+              onBackOverview={clearActiveLine}
               onHopToLine={(targetLineId, stationId) => {
                 const targetLine = bundle.lines.find((l) => l.id === targetLineId);
                 if (!targetLine) return;
@@ -440,7 +433,7 @@ export default function App() {
                   activeStepIndex={activeStepIndex}
                   activeLocalStopId={activeLocalStop?.symbol_id ?? null}
                   blastRadius={blastRadius}
-                  onStepVisibleOrClick={(idx) => handleStepSelect(idx)}
+                  onStepVisibleOrClick={handleStepSelect}
                   onSelectLocalStop={(stepIdx, ls) => {
                     setActiveStepIndex(stepIdx);
                     setActiveLocalStop(ls);
@@ -462,7 +455,7 @@ export default function App() {
                   highlightEnd={spotlightTarget.end}
                   snippet={spotlightTarget.snippet}
                   blastRadius={blastRadius}
-                  onToggleBlastRadius={(fp) => handleToggleBlastRadius(fp)}
+                  onToggleBlastRadius={handleToggleBlastRadius}
                 />
               </div>
             </div>
@@ -475,7 +468,6 @@ export default function App() {
                 lines={bundle.lines}
                 edges={bundle.edges}
                 selectedLineId={hoveredLineId}
-                selectedStationId={null}
                 blastRadius={blastRadius}
                 activeRoute={activeRoute}
                 onSelectLine={(lineId) => openLineAtStep(lineId, 0)}
@@ -501,7 +493,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Modals & Drawers */}
       {showAnalyze && mode === "live" && (
         <AnalyzeRepoPopover
           onClose={() => setShowAnalyze(false)}
@@ -520,10 +511,7 @@ export default function App() {
           activeRoute={activeRoute}
           onApplyRoute={(route) => {
             setActiveRoute(route);
-            if (route) {
-              setActiveLineId(null);
-              setActiveLocalStop(null);
-            }
+            if (route) clearActiveLine();
           }}
           onSelectFile={handleInspectFile}
           onClose={() => setShowRouteFinder(false)}
@@ -536,7 +524,7 @@ export default function App() {
           mode={mode}
           editor={editor}
           blastRadius={blastRadius}
-          onToggleBlastRadius={(fp) => handleToggleBlastRadius(fp)}
+          onToggleBlastRadius={handleToggleBlastRadius}
           onJumpToLine={handleJumpToFileOnLine}
           onClose={() => setShowFileIndex(false)}
         />
