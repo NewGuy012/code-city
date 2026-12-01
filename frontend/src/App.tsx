@@ -469,9 +469,9 @@ export default function App() {
             </div>
           </div>
         ) : (
-          /* STAGE 1: Full-Screen Octilinear Transit Map + Glanceable Line Deck */
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <div className="flex-1 min-h-0 p-3 pb-2">
+          /* STAGE 1: Full-Height Octilinear Transit Map + Right Vertical Line Deck Column */
+          <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+            <div className="h-[54%] md:h-full md:flex-1 min-w-0 min-h-0 p-3">
               <TransitMapSVG
                 lines={bundle.lines}
                 edges={bundle.edges}
@@ -488,14 +488,16 @@ export default function App() {
               />
             </div>
 
-            <OverviewLineDeck
-              repo={bundle.repo}
-              lines={bundle.lines}
-              visitedStations={visitedStations}
-              selectedLineId={hoveredLineId}
-              onHighlightLine={setHoveredLineId}
-              onWalkLine={(lineId) => openLineAtStep(lineId, 0)}
-            />
+            <div className="w-full md:w-1/3 shrink-0 h-[46%] md:h-full min-w-0 min-h-0">
+              <OverviewLineDeck
+                repo={bundle.repo}
+                lines={bundle.lines}
+                visitedStations={visitedStations}
+                selectedLineId={hoveredLineId}
+                onHighlightLine={setHoveredLineId}
+                onWalkLine={(lineId) => openLineAtStep(lineId, 0)}
+              />
+            </div>
           </div>
         )}
       </main>
