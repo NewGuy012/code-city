@@ -706,8 +706,10 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
             continue
         if (src, dst) in connected_file_pairs:
             continue
-        src_id = symbols_by_file[src][0].id if symbols_by_file.get(src) else f"{src}::__module__"
-        dst_id = symbols_by_file[dst][0].id if symbols_by_file.get(dst) else f"{dst}::__module__"
+        src_sym = _primary_file_symbol(symbols_by_file.get(src, []))
+        dst_sym = _primary_file_symbol(symbols_by_file.get(dst, []))
+        src_id = src_sym.id if src_sym else f"{src}::__module__"
+        dst_id = dst_sym.id if dst_sym else f"{dst}::__module__"
         _add_edge(
             CallEdge(
                 source_symbol=src_id,
@@ -742,6 +744,15 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
         entrypoints=entrypoints,
         route_handlers=handlers_by_file,
         http_calls=calls_by_file,
+    )
+
+
+def _primary_file_symbol(syms: list[SymbolNode]) -> SymbolNode | None:
+    if not syms:
+        return None
+    return next(
+        (s for s in syms if s.kind in {"fn", "component", "method", "hook", "class"}),
+        syms[0],
     )
 
 

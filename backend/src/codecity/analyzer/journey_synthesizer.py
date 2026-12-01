@@ -52,7 +52,8 @@ def _clean_text(text: str, limit: int = 200) -> str:
 
 
 def _human_symbol_title(file_path: str, sym_name: str, role: str) -> str:
-    stem = Path(file_path).stem
+    p = Path(file_path)
+    stem = p.parent.name if p.stem in {"__init__", "index", "mod"} and p.parent.name else p.stem
     short = sym_name.rsplit(".", 1)[-1]
     if short == "__module__" or not short:
         return stem.replace("_", " ").title()
@@ -349,9 +350,12 @@ def _trace_chain(
             out_by_file[edge.source_file].append(edge)
 
     start_sym = graph.symbols_by_id.get(start.symbol_id) if start.symbol_id else None
-    if start_sym is None:
+    if start_sym is None or start_sym.kind in {"interface", "type", "enum", "const"}:
         syms = graph.symbols_by_file.get(start.file_path, ())
-        start_sym = syms[0] if syms else None
+        start_sym = next(
+            (s for s in syms if s.kind in {"fn", "component", "method", "hook", "class"}),
+            start_sym or (syms[0] if syms else None),
+        )
 
     chain: list[tuple[str, SymbolNode | None, CallEdge | None]] = [
         (start.file_path, start_sym, None)
@@ -418,9 +422,12 @@ def _trace_chain(
             break
 
         next_sym = graph.symbols_by_id.get(best_edge.target_symbol)
-        if next_sym is None:
+        if next_sym is None or next_sym.kind in {"interface", "type", "enum", "const"}:
             syms = graph.symbols_by_file.get(best_edge.target_file, ())
-            next_sym = syms[0] if syms else None
+            next_sym = next(
+                (s for s in syms if s.kind in {"fn", "component", "method", "hook", "class"}),
+                next_sym or (syms[0] if syms else None),
+            )
 
         chain.append((best_edge.target_file, next_sym, best_edge))
         visited_files.add(best_edge.target_file)
@@ -459,7 +466,10 @@ def _synthesize_line_name(
         name = f"{stem.title()} → {last_stem.title()} Pipeline"
         trigger = start.trigger
     else:
+        p = Path(start.file_path)
         short = start.symbol_name.rsplit(".", 1)[-1]
+        if short in {"__init__", "index", "mod", "__module__"} and p.parent.name:
+            short = p.parent.name
         spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", short).replace("_", " ").strip()
         pretty = " ".join(w[0].upper() + w[1:] for w in spaced.split() if w)
         name = f"{pretty} Journey"
