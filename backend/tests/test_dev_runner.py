@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 
 from codecity import dev_runner
+from codecity.api.server import pick_free_port as _pick_free_port
 from codecity.cli import _build_parser
 from codecity.cli import main as cli_main
-from codecity.storage.quack_server import _pick_free_port
 
 
 def _health_stub_code(

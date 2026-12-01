@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import signal
 import sys
 import threading
 import urllib.error
@@ -13,9 +14,10 @@ import webbrowser
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from codecity.analyzer.pipeline import analyze_repository
-from codecity.storage.lakehouse import LakehouseManager
+from codecity.storage.store import RepoStore
 
 
 def _bounded_int(lo: int, hi: int) -> Callable[[str], int]:
@@ -57,26 +59,20 @@ def _open_browser_when_healthy(url: str, shutdown_event: threading.Event) -> Non
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="codecity",
-        description="CodeCity — SimCity-inspired polyglot visual time-machine",
+        description="CodeMetro — Interactive Transit Map & Scrolly-Stepper codebase studio",
     )
     parser.add_argument(
         "--data-dir",
         type=Path,
         default=None,
-        help="Path to DuckLake catalog directory (default: .codecity/)",
+        help="Path to CodeMetro JSON store directory (default: .codecity/)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_analyze = sub.add_parser("analyze", help="Analyze a local Git repo or public Git URL")
+    p_analyze = sub.add_parser("analyze", help="Analyze HEAD of a local Git repo or public URL")
     p_analyze.add_argument("source", help="Local directory path or Git repository URL")
     p_analyze.add_argument("--owner", default=None, help="Override repository owner slug")
     p_analyze.add_argument("--repo", default=None, help="Override repository name slug")
-    p_analyze.add_argument(
-        "--max-keyframes", type=_bounded_int(1, 120), default=16, help="Max historical snapshots"
-    )
-    p_analyze.add_argument(
-        "--workers", type=_bounded_int(1, 16), default=4, help="Parallel worktree workers"
-    )
     p_analyze.add_argument(
         "--semantic",
         action=argparse.BooleanOptionalAction,
@@ -85,14 +81,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_analyze.add_argument(
         "--llm",
-        choices=("auto", "head", "lazy", "off"),
+        choices=("auto", "off"),
         default="auto",
-        help="LLM summary mode (local llama.cpp -> Gemini fallback): auto, head, lazy, or off",
+        help="Optional LLM narrative enrichment (llama.cpp -> OpenAI -> Gemini): auto or off",
     )
 
-    sub.add_parser("list", help="List analyzed repositories in the DuckLake catalog")
+    sub.add_parser("list", help="List analyzed repositories in the store")
 
-    p_serve = sub.add_parser("serve", help="Start FastAPI Control Plane + Quack CORS proxy")
+    p_serve = sub.add_parser("serve", help="Start stdlib HTTP Control Plane and built UI")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=_bounded_int(1, 65535), default=8787)
     p_serve.add_argument(
@@ -117,12 +113,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--replace",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Automatically stop an older CodeCity instance before starting (default: enabled)",
+        help="Automatically stop an older CodeMetro instance before starting (default: enabled)",
     )
 
     p_dev = sub.add_parser(
         "dev",
-        help="Start FastAPI backend + Vite HMR frontend together (single-command dev mode)",
+        help="Start stdlib backend + Vite HMR frontend together (single-command dev mode)",
     )
     p_dev.add_argument("--host", default="127.0.0.1")
     p_dev.add_argument("--port", type=_bounded_int(1, 65535), default=8787)
@@ -149,23 +145,27 @@ def _build_parser() -> argparse.ArgumentParser:
         "--replace",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Automatically stop older CodeCity instances before starting (default: enabled)",
+        help="Automatically stop older CodeMetro instances before starting (default: enabled)",
     )
 
-    p_stop = sub.add_parser("stop", help="Stop a running local CodeCity server/dev session")
+    p_stop = sub.add_parser("stop", help="Stop a running local CodeMetro server/dev session")
     p_stop.add_argument("--host", default="127.0.0.1")
     p_stop.add_argument("--port", type=_bounded_int(1, 65535), default=8787)
     p_stop.add_argument("--frontend-port", type=_bounded_int(1, 65535), default=5173)
     p_stop.add_argument(
         "--force",
         action="store_true",
-        help="Immediately SIGKILL verified CodeCity processes instead of waiting for SIGTERM",
+        help="Immediately SIGKILL verified processes instead of waiting for SIGTERM",
     )
 
-    p_export = sub.add_parser("export", help="Export zero-backend static OSS report bundle")
+    p_export = sub.add_parser("export", help="Export zero-backend static CodeMetro bundle")
     p_export.add_argument("target", help="Repository in `owner/repo` format")
     p_export.add_argument("--out", type=Path, required=True, help="Output bundle directory")
-    p_export.add_argument("--postcard", action="store_true", help="Capture Playwright PNG postcard")
+    p_export.add_argument(
+        "--include-source",
+        action="store_true",
+        help="Also bundle full non-sensitive source files into data/repo.json",
+    )
 
     return parser
 
@@ -173,48 +173,44 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    lake = LakehouseManager(data_dir=args.data_dir)
+    store = RepoStore(data_dir=args.data_dir)
 
     if args.command == "analyze":
 
         def on_prog(evt: dict[str, object]) -> None:
             print(f"[{evt.get('percent', 0):5.1f}%] {evt.get('message', '')}", flush=True)
 
-        summary = analyze_repository(
+        bundle = analyze_repository(
             args.source,
-            lakehouse=lake,
+            store=store,
             owner=args.owner,
             repo=args.repo,
-            max_keyframes=args.max_keyframes,
-            workers=args.workers,
             semantic=args.semantic,
             llm_mode=args.llm,
             on_progress=on_prog,
         )
         print(
-            f"Done: {summary.repo.owner}/{summary.repo.repo} "
-            f"({summary.snapshots_written} snapshots, grade {summary.repo.latest_grade} — "
-            f"{summary.repo.latest_title})"
+            f"Done: {bundle.repo.owner}/{bundle.repo.repo} "
+            f"({bundle.repo.line_count} Transit Lines, {bundle.repo.station_count} stations, "
+            f"{bundle.repo.total_files} files, {bundle.repo.repo_kind})"
         )
         return 0
 
     if args.command == "list":
-        with lake.session() as con:
-            repos = lake.list_repos(con)
+        repos = store.list_repos()
         if not repos:
             print("No repositories analyzed yet. Run `codecity analyze <path-or-url>`.")
             return 0
         for r in repos:
             print(
-                f"{r.owner}/{r.repo:24}  {r.latest_grade:3}  "
-                f"{r.total_snapshots:2d} snapshots  {r.total_files:4d} files  {r.latest_title}"
+                f"{r.owner}/{r.repo:24}  {r.repo_kind:10}  "
+                f"{r.line_count:2d} lines  {r.station_count:2d} stops  "
+                f"{r.total_files:4d} files  {r.name}"
             )
         return 0
 
     if args.command == "serve":
-        import uvicorn
-
-        from codecity.api.app import create_app
+        from codecity.api.server import create_server
         from codecity.dev_runner import (
             SUPERVISED_ENV,
             _format_foreign_port_error,
@@ -228,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         supervised = os.environ.get(SUPERVISED_ENV) == "1"
         if not supervised and args.replace:
             stop_res = stop_running_server(
-                lake.data_dir,
+                store.data_dir,
                 host=args.host,
                 backend_port=args.port,
                 log=lambda m: print(m, flush=True),
@@ -252,46 +248,31 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         shutdown_event = threading.Event()
-        server_box: list[uvicorn.Server] = []
-
-        def _request_shutdown() -> None:
-            shutdown_event.set()
-            if server_box:
-                server_box[0].should_exit = True
-
-        my_pid = os.getpid()
-
-        class _ManagedUvicornServer(uvicorn.Server):
-            def handle_exit(self, sig: int, frame: object) -> None:
-                shutdown_event.set()
-                super().handle_exit(sig, frame)
-
-            async def shutdown(self, sockets: list[object] | None = None) -> None:
-                try:
-                    await super().shutdown(sockets=sockets)  # type: ignore[arg-type]
-                finally:
-                    if not supervised:
-                        remove_runtime_state_if_owner(lake.data_dir, my_pid)
-
-        app = create_app(
-            lakehouse=lake,
+        server = create_server(
+            host=args.host,
+            port=args.port,
+            store=store,
             shutdown_event=shutdown_event,
-            on_shutdown_request=_request_shutdown,
             auto_exit=args.auto_exit,
             auto_exit_grace=args.auto_exit_grace,
         )
-        config = uvicorn.Config(
-            app,
-            host=args.host,
-            port=args.port,
-            timeout_graceful_shutdown=3,
-        )
-        server = _ManagedUvicornServer(config)
-        server_box.append(server)
+        my_pid = os.getpid()
+
+        prev_handlers: dict[int, Any] = {}
+
+        def _handle_signal(_sig: int, _frame: object) -> None:
+            server.request_shutdown()
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _handle_signal)
+            except (OSError, ValueError):
+                pass
 
         if not supervised:
             write_runtime_state(
-                lake.data_dir,
+                store.data_dir,
                 {
                     "pid": my_pid,
                     "backend_pid": my_pid,
@@ -311,18 +292,21 @@ def main(argv: list[str] | None = None) -> int:
                 ).start()
 
         try:
-            server.run()
+            server.serve_forever(poll_interval=0.25)
         finally:
-            shutdown_event.set()
+            server.close_resources()
+            for sig, prev in prev_handlers.items():
+                with contextlib.suppress(OSError, ValueError):
+                    signal.signal(sig, prev)
             if not supervised:
-                remove_runtime_state_if_owner(lake.data_dir, my_pid)
+                remove_runtime_state_if_owner(store.data_dir, my_pid)
         return 0
 
     if args.command == "dev":
         from codecity.dev_runner import run_dev_orchestrator
 
         return run_dev_orchestrator(
-            data_dir=lake.data_dir,
+            data_dir=store.data_dir,
             host=args.host,
             port=args.port,
             frontend_port=args.frontend_port,
@@ -336,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         from codecity.dev_runner import stop_running_server
 
         res = stop_running_server(
-            lake.data_dir,
+            store.data_dir,
             host=args.host,
             backend_port=args.port,
             frontend_port=args.frontend_port,
@@ -345,12 +329,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         if res.stopped_pids:
             pids_str = ", ".join(str(p) for p in res.stopped_pids)
-            print(f"Stopped CodeCity process(es): {pids_str}")
+            print(f"Stopped CodeMetro process(es): {pids_str}")
         elif not res.foreign_ports:
-            print("CodeCity is not running.")
+            print("CodeMetro is not running.")
         for port, owners in sorted(res.foreign_ports.items()):
             desc = ", ".join(f"PID {pid} ({cmd})" for pid, cmd in owners)
-            print(f"Note: Port {port} is held by a non-CodeCity process (left untouched): {desc}")
+            print(f"Note: Port {port} is held by a non-CodeMetro process (left untouched): {desc}")
         return 0
 
     if args.command == "export":
@@ -360,10 +344,10 @@ def main(argv: list[str] | None = None) -> int:
             print("Error: target must be in `owner/repo` format", file=sys.stderr)
             return 2
         owner, repo = args.target.split("/", 1)
-        res = export_static_site(lake, owner, repo, args.out, with_postcard=args.postcard)
-        print(f"Exported static CodeCity report to {res.output_dir}")
-        if res.postcard_path:
-            print(f"City Postcard saved at {res.postcard_path}")
+        res = export_static_site(store, owner, repo, args.out, include_source=args.include_source)
+        print(f"Exported static CodeMetro bundle to {res.output_dir}")
+        print(f"Transit Map SVG: {res.transit_map_path}")
+        print(f"Badge SVG:       {res.badge_path}")
         return 0
 
     return 1

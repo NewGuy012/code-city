@@ -1,0 +1,386 @@
+"""RepoStore, stdlib HTTP server, SSE streaming, LLM fallback, and static export tests."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from codecity.analyzer import llm_synthesizer
+from codecity.analyzer.pipeline import analyze_repository
+from codecity.analyzer.semantic import RepoDocsContext
+from codecity.api.exporter import export_static_site
+from codecity.api.server import create_server, pick_free_port
+from codecity.fs_utils import safe_repo_target
+from codecity.models import CodeWindow, StationStop, TransitBundle, TransitLine
+from codecity.storage.llm_cache import LlmSummaryCache
+from codecity.storage.store import RepoStore
+from tests.conftest import create_polyglot_fixture_repo, git_commit
+
+
+def _http_req(
+    url: str,
+    *,
+    method: str = "GET",
+    body: dict[str, object] | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    req_headers = dict(headers or {})
+    data: bytes | None = None
+    if body is not None:
+        req_headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
+
+
+def test_safe_repo_target_rejects_traversal_and_git_paths(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".git").mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("SECRET = 1\n")
+    (repo / "link.py").symlink_to(outside)
+    for bad in (
+        "../secret.txt",
+        "/etc/passwd",
+        ".git/config",
+        "sub/../../outside",
+        "bad\npath.py",
+        "link.py",
+    ):
+        with pytest.raises(ValueError):
+            safe_repo_target(repo, bad)
+    assert safe_repo_target(repo, "src/app.py") == (repo / "src" / "app.py").resolve()
+
+
+def test_repo_store_atomic_persistence_and_index_recovery(tmp_path: Path) -> None:
+    repo_dir = create_polyglot_fixture_repo(tmp_path / "poly-city")
+    store = RepoStore(data_dir=tmp_path / "store")
+    bundle = analyze_repository(
+        str(repo_dir), store=store, owner="acme", repo="demo", llm_mode="off"
+    )
+
+    loaded = store.load_bundle("acme", "demo")
+    assert loaded is not None
+    assert loaded.repo.owner == "acme"
+    assert loaded.repo.repo == "demo"
+    assert len(loaded.lines) == len(bundle.lines)
+
+    # Corrupt index.json -> list_repos() recovers cleanly from repos/*.json
+    store.index_path.write_text("not json!", encoding="utf-8")
+    recovered = store.list_repos()
+    assert len(recovered) == 1
+    assert recovered[0].repo == "demo"
+
+
+def test_stdlib_http_server_routes_sse_security_and_static_export(tmp_path: Path) -> None:
+    repo_dir = create_polyglot_fixture_repo(tmp_path / "poly-city")
+    (repo_dir / ".env.production").write_text("SECRET_TOKEN=topsecret\n")
+    git_commit(repo_dir, ["add", "."])
+    git_commit(repo_dir, ["commit", "-m", "chore: add env file"])
+
+    fake_dist = tmp_path / "dist"
+    fake_dist.mkdir()
+    (fake_dist / "index.html").write_text("<!doctype html><html><body>CodeMetro</body></html>")
+
+    store = RepoStore(data_dir=tmp_path / "store")
+    port = pick_free_port()
+    srv = create_server(host="127.0.0.1", port=port, store=store, frontend_dist=fake_dist)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+
+    try:
+        # Health & SPA fallback
+        status, hdrs, raw = _http_req(f"{base}/api/health")
+        assert status == 200
+        assert hdrs["x-content-type-options"] == "nosniff"
+        assert json.loads(raw)["product"] == "CodeMetro"
+
+        spa_status, _, spa_raw = _http_req(f"{base}/lines/line_1")
+        assert spa_status == 200 and b"CodeMetro" in spa_raw
+
+        # Untrusted Host & cross-origin CSRF rejection
+        bad_host_status, _, _ = _http_req(
+            f"{base}/api/health", headers={"Host": "evil.example:8787"}
+        )
+        assert bad_host_status == 403
+
+        csrf_status, _, _ = _http_req(
+            f"{base}/api/analyze",
+            method="POST",
+            body={"source": str(repo_dir)},
+            headers={"Origin": "https://evil.example"},
+        )
+        assert csrf_status == 403
+
+        # Background analyze + SSE stream
+        st_an, _, raw_an = _http_req(
+            f"{base}/api/analyze",
+            method="POST",
+            body={"source": str(repo_dir), "owner": "acme", "repo": "poly", "llm_mode": "off"},
+            headers={"Origin": "http://127.0.0.1:5173"},
+        )
+        assert st_an == 200
+        job_id = json.loads(raw_an)["job_id"]
+
+        for _ in range(80):
+            _, _, jraw = _http_req(f"{base}/api/jobs/{job_id}")
+            jdata = json.loads(jraw)
+            if jdata["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.1)
+        assert jdata["status"] == "completed", jdata.get("error")
+
+        with urllib.request.urlopen(f"{base}/api/jobs/{job_id}/events", timeout=8) as sse_resp:
+            assert sse_resp.status == 200
+            sse_txt = sse_resp.read().decode("utf-8")
+            assert "Completed acme/poly" in sse_txt
+
+        # Repo list, bundle, source & security boundaries
+        _, _, repos_raw = _http_req(f"{base}/api/repos")
+        assert len(json.loads(repos_raw)) == 1
+
+        b_status, _, b_raw = _http_req(f"{base}/api/repos/acme/poly")
+        assert b_status == 200
+        bundle = TransitBundle.from_dict(json.loads(b_raw))
+        assert bundle.lines
+
+        src_status, _, src_raw = _http_req(f"{base}/api/repos/acme/poly/source?path=api/routes.py")
+        assert src_status == 200
+        src_data = json.loads(src_raw)
+        assert src_data["language"] == "python"
+        assert "def handle_get" in src_data["content"]
+        assert Path(src_data["abs_path"]).is_file()
+
+        assert _http_req(f"{base}/api/repos/acme/poly/source?path=../../etc/passwd")[0] == 400
+        assert _http_req(f"{base}/api/repos/acme/poly/source?path=.git/config")[0] == 400
+        assert _http_req(f"{base}/api/repos/acme/poly/source?path=.env.production")[0] == 403
+
+        # HTTP export endpoint
+        exp_status, _, exp_raw = _http_req(
+            f"{base}/api/export",
+            method="POST",
+            body={"owner": "acme", "repo": "poly", "include_source": False},
+        )
+        assert exp_status == 200
+        exp_data = json.loads(exp_raw)
+        assert Path(exp_data["transit_map_path"]).is_file()
+        assert Path(exp_data["badge_path"]).is_file()
+        exported_bundle = json.loads(Path(exp_data["repo_json_path"]).read_text(encoding="utf-8"))
+        assert exported_bundle["bundled_sources"] is None
+
+        # CLI-style static export with --include-source keeps .env excluded
+        out_inc = tmp_path / "export_inc"
+        inc_res = export_static_site(
+            store, "acme", "poly", out_inc, include_source=True, frontend_dist=fake_dist
+        )
+        inc_json = json.loads(inc_res.repo_json_path.read_text(encoding="utf-8"))
+        assert "api/routes.py" in inc_json["bundled_sources"]
+        assert ".env.production" not in inc_json["bundled_sources"]
+        assert "<svg" in inc_res.transit_map_path.read_text(encoding="utf-8")
+        assert "<svg" in inc_res.badge_path.read_text(encoding="utf-8")
+
+        with pytest.raises(ValueError):
+            export_static_site(store, "acme", "poly", store.data_dir, frontend_dist=fake_dist)
+    finally:
+        srv.request_shutdown()
+        thread.join(timeout=5)
+        srv.close_resources()
+
+
+def test_heartbeat_auto_exit_triggers_on_last_tab_close(tmp_path: Path) -> None:
+    store = RepoStore(data_dir=tmp_path / "store")
+    port = pick_free_port()
+    srv = create_server(
+        host="127.0.0.1", port=port, store=store, auto_exit=True, auto_exit_grace=0.15
+    )
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        assert _http_req(f"{base}/api/heartbeat", method="POST", body={"client_id": "t1"})[0] == 200
+        assert (
+            _http_req(
+                f"{base}/api/heartbeat", method="POST", body={"client_id": "t1", "closing": True}
+            )[0]
+            == 200
+        )
+        thread.join(timeout=3.0)
+        assert not thread.is_alive()
+    finally:
+        srv.close_resources()
+
+
+def test_llm_synthesizer_priority_cache_and_anchor_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = LlmSummaryCache(tmp_path / "llm_cache.sqlite")
+    docs_ctx = RepoDocsContext(title="Demo", overview="Demo helps engineers onboard.")
+    stop = StationStop(
+        id="api/items.py::list_items",
+        step_index=0,
+        title="List Items",
+        file_path="api/items.py",
+        symbol_id="api/items.py::list_items",
+        symbol_name="list_items",
+        start_line=1,
+        end_line=3,
+        role="handler",
+        input_summary="limit",
+        transform_summary="Fetches items",
+        output_summary="JSON list",
+        narrative="Baseline AST narrative.",
+        snippet=CodeWindow(
+            file_path="api/items.py",
+            language="python",
+            start_line=1,
+            end_line=3,
+            highlight_start=1,
+            highlight_end=3,
+            code="def list_items(): return []",
+        ),
+    )
+    line = TransitLine(
+        id="line_1",
+        name="Items Flow",
+        code="L1",
+        color="#06b6d4",
+        summary="Baseline summary.",
+        trigger="GET /items",
+        stops=[stop],
+    )
+
+    calls: list[str] = []
+
+    def fake_openai_compat(url, *, method="GET", payload=None, headers=None, timeout=10.0):
+        calls.append(url)
+        if "127.0.0.1:8080" in url:
+            return 0, None
+        if url.startswith("https://open.example/v1/chat/completions"):
+            return 200, {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "overview": "Demo API serves item lists cleanly.",
+                                    "architecture_summary": "Routes HTTP traffic through line_1.",
+                                    "lines": {
+                                        "line_1": {
+                                            "name": "Items Endpoint Express",
+                                            "trigger": "GET /items",
+                                            "summary": "Handles item reads end-to-end.",
+                                            "stops": {
+                                                "api/items.py::list_items": {
+                                                    "file_path": "api/items.py",
+                                                    "title": "Items Handler",
+                                                    "narrative": (
+                                                        "Validates query params and returns "
+                                                        "active items."
+                                                    ),
+                                                }
+                                            },
+                                        }
+                                    },
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+        return 0, None
+
+    monkeypatch.setenv("CODECITY_LLM_PROVIDER", "auto")
+    monkeypatch.setenv("CODECITY_OPENAI_BASE_URL", "https://open.example")
+    monkeypatch.setenv("CODECITY_OPENAI_MODEL", "qwen-2.5")
+    monkeypatch.setattr(llm_synthesizer, "_http_json", fake_openai_compat)
+    llm_synthesizer.reset_probe_cache()
+
+    ov, _, prov, model = llm_synthesizer.enrich_journeys_with_llm(
+        repo_slug="acme/demo",
+        overview="Baseline",
+        arch_summary="Baseline arch",
+        lines=[line],
+        docs_ctx=docs_ctx,
+        cache=cache,
+    )
+    assert prov == "openai_compat"
+    assert model == "qwen-2.5"
+    assert line.name == "Items Endpoint Express"
+    assert line.stops[0].title == "Items Handler"
+    assert "Demo API serves" in ov
+
+    # Cache hit skips chat completion calls
+    calls.clear()
+    line.name = "Reset"
+    _, _, prov2, _ = llm_synthesizer.enrich_journeys_with_llm(
+        repo_slug="acme/demo",
+        overview="Baseline",
+        arch_summary="Baseline arch",
+        lines=[line],
+        docs_ctx=docs_ctx,
+        cache=cache,
+    )
+    assert prov2 == "openai_compat"
+    assert line.name == "Items Endpoint Express"
+    assert not any("chat/completions" in c for c in calls)
+
+    # Hallucinated file_path mismatch is rejected cleanly
+    monkeypatch.delenv("CODECITY_OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini")
+    line.stops[0].title = "Original AST Title"
+
+    def fake_gemini_hallucinated(url, *, method="GET", payload=None, headers=None, timeout=10.0):
+        if "generativelanguage.googleapis.com" in url:
+            return 200, {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "overview": "Gemini overview for demo.",
+                                            "lines": {
+                                                "line_1": {
+                                                    "stops": {
+                                                        "api/items.py::list_items": {
+                                                            "file_path": "fake/hallucinated.py",
+                                                            "title": "SHOULD NOT APPLY",
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        return 0, None
+
+    monkeypatch.setattr(llm_synthesizer, "_http_json", fake_gemini_hallucinated)
+    llm_synthesizer.reset_probe_cache()
+    _, _, prov3, _ = llm_synthesizer.enrich_journeys_with_llm(
+        repo_slug="acme/demo",
+        overview="Baseline",
+        arch_summary="Baseline arch",
+        lines=[line],
+        docs_ctx=docs_ctx,
+        cache=None,
+    )
+    assert prov3 == "gemini"
+    assert line.stops[0].title == "Original AST Title"

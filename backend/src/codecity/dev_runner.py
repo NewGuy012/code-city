@@ -21,8 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from codecity.analyzer.plugins.base import find_bun
 from codecity.api.exporter import default_frontend_dist
+from codecity.fs_utils import find_bun
 
 SERVER_STATE_FILENAME = "server.json"
 SUPERVISED_ENV = "CODECITY_SUPERVISED"
@@ -555,7 +555,7 @@ def run_dev_orchestrator(
     frontend_cmd: list[str] | None = None,
     browser_opener: Callable[[str], Any] = webbrowser.open,
 ) -> int:
-    """Supervise FastAPI backend + Vite HMR frontend with auto-cleanup, auto-open, and auto-exit."""
+    """Supervise stdlib backend + Vite HMR frontend with auto-cleanup, auto-open, and auto-exit."""
     fe_dir = (frontend_dir or default_frontend_dist().parent).resolve()
 
     if frontend_cmd is None:
@@ -744,7 +744,7 @@ def run_dev_orchestrator(
         )
         with write_lock:
             print(
-                f"\nCodeCity Dev Ready\n"
+                f"\nCodeMetro Dev Ready\n"
                 f"  Studio UI (HMR): {studio_url}\n"
                 f"  Control Plane:   {api_url}\n"
                 f"  Auto-exit:       {auto_exit_note}\n"

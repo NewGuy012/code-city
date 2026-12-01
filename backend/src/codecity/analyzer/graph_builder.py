@@ -99,7 +99,6 @@ _IGNORE_CALLEES = frozenset(
         "ok",
         "open",
         "panic",
-        "parse",
         "pop",
         "pow",
         "print",
@@ -570,7 +569,9 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
             if cands:
                 return cands[0]
 
-        # 3) Unique repo-wide exported symbol match (same language family preferred)
+        # 3) Unique repo-wide exported symbol match (skip generic names like get/map/find)
+        if callee_name in _IGNORE_CALLEES:
+            return None
         src_lang = ast_files[src_file].language
         exp_cands = [
             n
@@ -584,7 +585,12 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
     for rel, info in sorted(ast_files.items()):
         is_test_file = bool(info.signals.get("is_test"))
         for cs in info.call_sites:
-            if cs.callee_name in _IGNORE_CALLEES:
+            qual_low = cs.qualifier.rsplit(".", 1)[-1].rsplit("::", 1)[-1].lower()
+            if cs.callee_name in _IGNORE_CALLEES and (
+                not qual_low
+                or qual_low
+                in {"console", "math", "json", "object", "array", "promise", "fmt", "std"}
+            ):
                 continue
             tgt = _resolve_target_symbol(rel, cs.callee_name, cs.qualifier)
             if tgt is None:
