@@ -20,7 +20,12 @@ function makeStop(id: string, stepIndex: number, filePath: string): StationStop 
     edge_to_next: null,
     local_stops: [],
     snippet: null,
-    git_signals: { churn_90d: 0, bugfix_commits_90d: 0, distinct_authors_90d: 0, cochange_files: [] },
+    git_signals: {
+      churn_90d: 0,
+      bugfix_commits_90d: 0,
+      distinct_authors_90d: 0,
+      cochange_files: [],
+    },
   };
 }
 
@@ -61,10 +66,7 @@ describe("octilinearLayout", () => {
         color: "#10b981",
         summary: "Third (parallel start/hub)",
         trigger: "C",
-        stops: [
-          makeStop("a.py::start", 0, "a.py"),
-          makeStop(sharedHub, 1, "core/hub.py"),
-        ],
+        stops: [makeStop("a.py::start", 0, "a.py"), makeStop(sharedHub, 1, "core/hub.py")],
       },
     ];
 

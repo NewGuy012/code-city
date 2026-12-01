@@ -110,7 +110,12 @@ export function expandOctilinearPoints(points: Point[]): Point[] {
         y: prev.y + Math.sign(dy) * diag,
       });
     }
-    if (Math.hypot(next.x - expanded[expanded.length - 1].x, next.y - expanded[expanded.length - 1].y) > 0.5) {
+    if (
+      Math.hypot(
+        next.x - expanded[expanded.length - 1].x,
+        next.y - expanded[expanded.length - 1].y,
+      ) > 0.5
+    ) {
       expanded.push({ ...next });
     }
   }
@@ -230,7 +235,10 @@ function applyCorridorOffsets(polylines: Point[][]): Point[][] {
     for (const seg of segs) {
       const overlappingLines = new Set<number>([seg.lineIdx]);
       for (const other of segs) {
-        if (other.lineIdx !== seg.lineIdx && segmentsOverlapAlongCorridor(seg.p0, seg.p1, other.p0, other.p1)) {
+        if (
+          other.lineIdx !== seg.lineIdx &&
+          segmentsOverlapAlongCorridor(seg.p0, seg.p1, other.p0, other.p1)
+        ) {
           overlappingLines.add(other.lineIdx);
         }
       }
@@ -240,7 +248,9 @@ function applyCorridorOffsets(polylines: Point[][]): Point[][] {
       const count = ordered.length;
       const offset =
         count === 2
-          ? (rank === 0 ? -PARALLEL_GAP : PARALLEL_GAP)
+          ? rank === 0
+            ? -PARALLEL_GAP
+            : PARALLEL_GAP
           : (rank - (count - 1) / 2) * (PARALLEL_GAP * 1.4);
       segOffsets.set(`${seg.lineIdx}:${seg.segIdx}`, offset);
     }
@@ -357,8 +367,9 @@ export function computeOctilinearLayout(
 
   // Place stations per line
   const rawAnchorsPerLine: Point[][] = [];
-  const stationMetaPerLine: Array<Array<{ stop: StationStop; x: number; y: number; isHub: boolean }>> =
-    [];
+  const stationMetaPerLine: Array<
+    Array<{ stop: StationStop; x: number; y: number; isHub: boolean }>
+  > = [];
 
   for (let lIdx = 0; lIdx < lines.length; lIdx += 1) {
     const ln = lines[lIdx];
@@ -383,10 +394,7 @@ export function computeOctilinearLayout(
   const expandedPerLine = rawAnchorsPerLine.map(expandOctilinearPoints);
   const offsetPolylines = applyCorridorOffsets(expandedPerLine);
 
-  const maxX = Math.max(
-    width,
-    ...offsetPolylines.flat().map((p) => p.x + PAD_X),
-  );
+  const maxX = Math.max(width, ...offsetPolylines.flat().map((p) => p.x + PAD_X));
 
   const layoutLines: LayoutLine[] = lines.map((ln, lIdx) => {
     const polyline = offsetPolylines[lIdx] ?? [];

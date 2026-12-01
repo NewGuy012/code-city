@@ -1,6 +1,12 @@
 import { Download, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { BlastRadiusResult, CallEdge, RouteResult, StationStop, TransitLine } from "../data/types";
+import type {
+  BlastRadiusResult,
+  CallEdge,
+  RouteResult,
+  StationStop,
+  TransitLine,
+} from "../data/types";
 import { computeOctilinearLayout, type LayoutStation, pointAtProgress } from "./octilinearLayout";
 
 interface TransitMapSVGProps {
@@ -34,9 +40,12 @@ export function TransitMapSVG({
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(
-    null,
-  );
+  const [dragging, setDragging] = useState<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
   const [hoveredStation, setHoveredStation] = useState<LayoutStation | null>(null);
   const [packetTick, setPacketTick] = useState(0);
 
@@ -55,18 +64,9 @@ export function TransitMapSVG({
     return () => cancelAnimationFrame(rafId);
   }, [layout.lines.length]);
 
-  const affectedLineSet = useMemo(
-    () => new Set(blastRadius?.affectedLineIds ?? []),
-    [blastRadius],
-  );
-  const upstreamSet = useMemo(
-    () => new Set(blastRadius?.upstreamFiles ?? []),
-    [blastRadius],
-  );
-  const downstreamSet = useMemo(
-    () => new Set(blastRadius?.downstreamFiles ?? []),
-    [blastRadius],
-  );
+  const affectedLineSet = useMemo(() => new Set(blastRadius?.affectedLineIds ?? []), [blastRadius]);
+  const upstreamSet = useMemo(() => new Set(blastRadius?.upstreamFiles ?? []), [blastRadius]);
+  const downstreamSet = useMemo(() => new Set(blastRadius?.downstreamFiles ?? []), [blastRadius]);
 
   // Build Route Finder overlay polyline across station coordinates (or synthetic bridge positions)
   const routePolylinePoints = useMemo(() => {
@@ -199,7 +199,13 @@ export function TransitMapSVG({
       >
         <defs>
           <pattern id="metro-grid" width="32" height="32" patternUnits="userSpaceOnUse">
-            <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" strokeWidth="0.6" opacity="0.45" />
+            <path
+              d="M 32 0 L 0 0 0 32"
+              fill="none"
+              stroke="#1e293b"
+              strokeWidth="0.6"
+              opacity="0.45"
+            />
           </pattern>
           <filter id="metro-glow" x="-30%" y="-30%" width="160%" height="160%">
             <feGaussianBlur stdDeviation="3.5" result="blur" />
@@ -219,10 +225,8 @@ export function TransitMapSVG({
           {/* 1. Transit Line Tracks */}
           {layout.lines.map((ll) => {
             const isSelected = selectedLineId === ll.line.id;
-            const dimmedByBlast =
-              blastRadius !== null && !affectedLineSet.has(ll.line.id);
-            const dimmedByFocus =
-              selectedLineId !== null && !isSelected && !blastRadius;
+            const dimmedByBlast = blastRadius !== null && !affectedLineSet.has(ll.line.id);
+            const dimmedByFocus = selectedLineId !== null && !isSelected && !blastRadius;
             const opacity = dimmedByBlast ? 0.18 : dimmedByFocus ? 0.38 : 0.94;
 
             return (
@@ -253,7 +257,9 @@ export function TransitMapSVG({
                 />
                 {/* Left Line badge */}
                 {ll.stations[0] && (
-                  <g transform={`translate(${Math.max(24, ll.stations[0].x - 56)}, ${ll.stations[0].y - 12})`}>
+                  <g
+                    transform={`translate(${Math.max(24, ll.stations[0].x - 56)}, ${ll.stations[0].y - 12})`}
+                  >
                     <rect width="34" height="24" rx="6" fill={ll.line.color} />
                     <text
                       x="17"
@@ -333,18 +339,18 @@ export function TransitMapSVG({
           )}
 
           {/* 4. Glowing Request Packet Dot */}
-          {layout.lines[activePacketLineIdx]?.polyline.length ? (
-            (() => {
-              const ll = layout.lines[activePacketLineIdx];
-              const pt = pointAtProgress(ll.polyline, packetProgress);
-              return (
-                <g transform={`translate(${pt.x}, ${pt.y})`} pointerEvents="none">
-                  <circle r="8.5" fill={ll.line.color} opacity="0.28" />
-                  <circle r="4.5" fill="#ffffff" stroke={ll.line.color} strokeWidth="2" />
-                </g>
-              );
-            })()
-          ) : null}
+          {layout.lines[activePacketLineIdx]?.polyline.length
+            ? (() => {
+                const ll = layout.lines[activePacketLineIdx];
+                const pt = pointAtProgress(ll.polyline, packetProgress);
+                return (
+                  <g transform={`translate(${pt.x}, ${pt.y})`} pointerEvents="none">
+                    <circle r="8.5" fill={ll.line.color} opacity="0.28" />
+                    <circle r="4.5" fill="#ffffff" stroke={ll.line.color} strokeWidth="2" />
+                  </g>
+                );
+              })()
+            : null}
 
           {/* 5. Station Nodes & Transfer Hubs */}
           {layout.lines.map((ll) =>
@@ -353,8 +359,7 @@ export function TransitMapSVG({
               const isBlastTarget = blastRadius?.targetFile === st.stop.file_path;
               const isUpstream = upstreamSet.has(st.stop.file_path);
               const isDownstream = downstreamSet.has(st.stop.file_path);
-              const dimmed =
-                blastRadius !== null && !isBlastTarget && !isUpstream && !isDownstream;
+              const dimmed = blastRadius !== null && !isBlastTarget && !isUpstream && !isDownstream;
 
               if (st.isHub) {
                 if (drawnHubMarkers.has(st.stop.id)) {

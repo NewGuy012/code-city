@@ -48,7 +48,12 @@ function makeTestBundle(): TransitBundle {
             edge_to_next: "calls analyze()",
             local_stops: [],
             snippet: null,
-            git_signals: { churn_90d: 1, bugfix_commits_90d: 0, distinct_authors_90d: 1, cochange_files: [] },
+            git_signals: {
+              churn_90d: 1,
+              bugfix_commits_90d: 0,
+              distinct_authors_90d: 1,
+              cochange_files: [],
+            },
           },
           {
             id: "api/server.py::handle",
@@ -67,7 +72,12 @@ function makeTestBundle(): TransitBundle {
             edge_to_next: "calls run()",
             local_stops: [],
             snippet: null,
-            git_signals: { churn_90d: 2, bugfix_commits_90d: 0, distinct_authors_90d: 1, cochange_files: [] },
+            git_signals: {
+              churn_90d: 2,
+              bugfix_commits_90d: 0,
+              distinct_authors_90d: 1,
+              cochange_files: [],
+            },
           },
           {
             id: "core/store.py::save",
@@ -86,7 +96,12 @@ function makeTestBundle(): TransitBundle {
             edge_to_next: null,
             local_stops: [],
             snippet: null,
-            git_signals: { churn_90d: 3, bugfix_commits_90d: 1, distinct_authors_90d: 1, cochange_files: [] },
+            git_signals: {
+              churn_90d: 3,
+              bugfix_commits_90d: 1,
+              distinct_authors_90d: 1,
+              cochange_files: [],
+            },
           },
         ],
       },
@@ -102,7 +117,12 @@ function makeTestBundle(): TransitBundle {
         line_ids: ["line_1"],
         imports: ["web/client.ts"],
         imported_by: [],
-        git_signals: { churn_90d: 1, bugfix_commits_90d: 0, distinct_authors_90d: 1, cochange_files: [] },
+        git_signals: {
+          churn_90d: 1,
+          bugfix_commits_90d: 0,
+          distinct_authors_90d: 1,
+          cochange_files: [],
+        },
         symbols: [],
       },
       {
@@ -115,7 +135,12 @@ function makeTestBundle(): TransitBundle {
         line_ids: [],
         imports: [],
         imported_by: ["web/App.tsx"],
-        git_signals: { churn_90d: 1, bugfix_commits_90d: 0, distinct_authors_90d: 1, cochange_files: [] },
+        git_signals: {
+          churn_90d: 1,
+          bugfix_commits_90d: 0,
+          distinct_authors_90d: 1,
+          cochange_files: [],
+        },
         symbols: [],
       },
       {
@@ -128,7 +153,12 @@ function makeTestBundle(): TransitBundle {
         line_ids: ["line_1"],
         imports: ["core/store.py"],
         imported_by: [],
-        git_signals: { churn_90d: 2, bugfix_commits_90d: 0, distinct_authors_90d: 1, cochange_files: [] },
+        git_signals: {
+          churn_90d: 2,
+          bugfix_commits_90d: 0,
+          distinct_authors_90d: 1,
+          cochange_files: [],
+        },
         symbols: [],
       },
       {
@@ -141,7 +171,12 @@ function makeTestBundle(): TransitBundle {
         line_ids: ["line_1"],
         imports: [],
         imported_by: ["api/server.py"],
-        git_signals: { churn_90d: 3, bugfix_commits_90d: 1, distinct_authors_90d: 1, cochange_files: [] },
+        git_signals: {
+          churn_90d: 3,
+          bugfix_commits_90d: 1,
+          distinct_authors_90d: 1,
+          cochange_files: [],
+        },
         symbols: [],
       },
       {
@@ -154,7 +189,12 @@ function makeTestBundle(): TransitBundle {
         line_ids: [],
         imports: ["api/server.py"],
         imported_by: [],
-        git_signals: { churn_90d: 1, bugfix_commits_90d: 0, distinct_authors_90d: 1, cochange_files: [] },
+        git_signals: {
+          churn_90d: 1,
+          bugfix_commits_90d: 0,
+          distinct_authors_90d: 1,
+          cochange_files: [],
+        },
         symbols: [],
       },
     ],
