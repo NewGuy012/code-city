@@ -1,13 +1,15 @@
 <div align="center">
 
-  <img src="assets/logo.png" alt="CodeCity logo" width="112" height="112" />
+  <img src="assets/logo.png" alt="CodeMetro logo" width="112" height="112" />
 
-  <h1>CodeCity</h1>
+  <h1>CodeMetro</h1>
 
-  <p><strong>Turn any Git repository into a living isometric &amp; 3D codebase city.</strong></p>
+  <p><strong>Interactive Transit Map &amp; Scrolly-Stepper codebase onboarding studio.</strong></p>
 
   <p>
-    Explore architectural structure, commit history, blast radius, and code health across Python, TypeScript/JS, Rust, and Go — powered by Tree-sitter, DuckLake, and in-browser DuckDB-Wasm.
+    Explore any Git repository through <strong>4–6 core user journeys ("Transit Lines")</strong>,
+    an octilinear SVG Transit Map, and a Code Hike–style Scrolly-Stepper synced with spotlighted source code
+    across Python, TypeScript/JS, Go, and Rust.
   </p>
 
   <p>
@@ -18,86 +20,71 @@
     <a href="#development">Development</a>
   </p>
 
-  <p>
-    <img src="assets/screenshot.png" alt="CodeCity Studio UI showing the 2D isometric codebase city with districts, waterfront supply docks, data maps, and time-lapse controls" width="100%" />
-  </p>
-
 </div>
 
 ---
 
 > [!IMPORTANT]
-> **Local Mode Only (For Now):** CodeCity is currently built for **local mode only**. The control plane (`codecity serve`) binds to `127.0.0.1` by default, restricts API/CORS/CSRF requests to `localhost` / `127.0.0.1` origins, persists data in a local `.codecity/` DuckLake catalog, and runs repository analysis and Live Mayor Git operations directly on your machine with no user authentication or hosted/multi-tenant backend. Do not expose `codecity serve` to public networks.
+> **Local Mode Only:** CodeMetro is designed for **local codebase exploration**. The control plane (`codecity serve`) binds to `127.0.0.1` by default, restricts API/CORS/CSRF requests to `localhost` / `127.0.0.1` origins, stores HEAD bundles as local JSON under `.codecity/`, and strictly excludes sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`) from code snippets, cloud LLM calls, and static exports. Do not expose `codecity serve` to public networks.
 
 ## Quickstart
 
-Requires [`uv`](https://docs.astral.sh/uv/) (`>= 0.5`, Python `3.12+`) and [`bun`](https://bun.sh/) (`>= 1.4.6` / native `bun lint` + `bun fmt`).
+Requires [`uv`](https://docs.astral.sh/uv/) (`>= 0.5`, Python `3.12+`) and [`bun`](https://bun.sh/) (`>= 1.4.6`).
 
 ```bash
-# 1. Install backend dependencies & build the studio UI
+# 1. Install minimal dependencies & build the studio UI
 uv sync --extra dev
 (cd frontend && bun install && bun run build)
 
-# 2. Analyze a local repository or public Git URL
-uv run codecity analyze . --max-keyframes 16 --workers 4
+# 2. Analyze HEAD of a local repository or public Git URL
+uv run codecity analyze . --llm off
 
-# 3. Launch the Studio UI locally (starts backend + HMR frontend, opens browser, auto-exits when tabs close)
+# 3. Launch CodeMetro locally (backend + HMR frontend, auto-opens browser, auto-exits on tab close)
 bun dev
-# Or serve the built UI directly on http://127.0.0.1:8787 (single process, no Vite):
-# uv run codecity serve
+# Or serve the built UI directly on http://127.0.0.1:8787 (single stdlib process):
+# uv run codecity serve --open
 ```
 
 ### Previewing on Localhost
 
-- **Single-Command Dev Mode (`http://127.0.0.1:5173`)**: Run `bun dev` (or `uv run codecity dev`) from the repo root. It automatically stops any older local CodeCity instance (`--no-replace` to keep running instances), starts both FastAPI (`:8787`) and Vite HMR (`:5173`), opens the Studio UI in your browser (`--no-open` to skip), and **auto-exits both servers** 15 seconds after you close the last browser tab (`--no-auto-exit` to keep running). Press `Ctrl+C`, click **Utilities → Stop Local Server**, or run `bun run stop` (`uv run codecity stop`) from any terminal to stop immediately.
-- **Built Local App (`http://127.0.0.1:8787`)**: Run `uv run codecity serve` (or `bun run serve`) after building `frontend/dist` and open `http://127.0.0.1:8787`. Once dependencies are installed and a repository has been analyzed into `.codecity/`, you only need `uv run codecity serve` when you aren't editing frontend code (pass `--open` / `--auto-exit` if desired).
-- **Read-Only Static Export Preview**: Export a static bundle and serve it over local HTTP (required for DuckDB-Wasm workers and Parquet fetches; `file://` will not work):
+- **Single-Command Dev Mode (`http://127.0.0.1:5173`)**: Run `bun dev` (or `uv run codecity dev`) from the repo root. It automatically stops older local instances (`--no-replace` to keep running), starts the Python stdlib server (`:8787`) and Vite HMR (`:5173`), opens the Studio UI in your browser (`--no-open` to skip), and **auto-exits** 15 seconds after the last browser tab closes (`--no-auto-exit` to keep running). Stop anytime via `Ctrl+C`, **Stop** in the header, or `bun run stop` (`uv run codecity stop`).
+- **Built Local App (`http://127.0.0.1:8787`)**: Run `uv run codecity serve` (or `bun run serve`) after building `frontend/dist`.
+- **Zero-Backend Static Export Preview**: Export a self-contained static bundle (no server or WASM required) and serve over local HTTP:
 
 ```bash
 uv run codecity list
-uv run codecity export <owner>/<repo> --out ./export-dist --postcard
+uv run codecity export <owner>/<repo> --out ./export-dist
 python3 -m http.server 8080 --bind 127.0.0.1 --directory ./export-dist
-# Open http://127.0.0.1:8080 (read-only snapshot; live analysis, fix diffs, Live Mayor Mode, and Quack require `codecity serve`)
+# Open http://127.0.0.1:8080 (also generates export-dist/transit-map.svg and export-dist/badge.svg)
 ```
 
 ---
 
 ## Features
 
-- **Polyglot AST & Toolchain Analysis** — Parses Python (`Tree-sitter` + `ruff`), TypeScript/JS (`Tree-sitter` + `bun lint` / `bun fmt`), Go (`go.mod`), and Rust (`Cargo.toml` / `Cargo.lock`) across parallel `git worktree` historical keyframes.
-- **2D Isometric Canvas & Lazy 3D City** — Toggle smoothly between a crisp SimCity-style 2D isometric view and a hardware-accelerated Three.js 3D skyline with zoned districts, Waterfront Supply Docks for external packages, building archetypes, and live traffic pulses.
-- **Six Live Data Maps** — Switch perspectives between `Living City`, `Construction`, `Smog & Lint`, `Bus Factor`, `Languages`, and `Format Drift`.
-- **Time Travel & Blast Radius** — Scrub historical keyframes, inspect transitive import cascades directly in-browser via recursive SQL, preview `--fix` diffs, and run chaos disaster simulations (Cascading Power Outage, Bus Factor Vacation, Release Crunch Storm, Supply Dock Storm).
-- **Safe Mayor Mode & Co-Op Notes** — Test architectural refactors in sandbox mode, collaborate via persistent Mayor Notes, or apply real automated changes on an isolated `codecity/mayor-session` branch.
-- **Zero-Backend Static Reports** — Share an entire navigable city backed solely by static Parquet files, `DuckDB-Wasm`, an SVG health badge, and a City Postcard PNG.
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/screenshot-inspector.png" alt="Building Inspector Drawer with coupling arcs, AST metrics, and Skyline History" width="100%" /><br />
-      <sub><strong>Building Inspector &amp; Coupling Arcs</strong> — Inspect AST metrics, summaries, source code, and Skyline History.</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/screenshot-3d.png" alt="CodeCity 3D Three.js skyline view in Golden Hour lighting" width="100%" /><br />
-      <sub><strong>3D City View</strong> — Hardware-accelerated Three.js skyline with Day, Golden Hour, and Night lighting.</sub>
-    </td>
-  </tr>
-</table>
+- **Stage 1 — Full-Screen Octilinear Transit Map**: Renders 4–6 core user journeys and data pipelines (`0° / 45° / 90°` SVG tracks with parallel corridor offsets, Transfer Hub interchange markers, HTTP seam pills, animated request packet, pan/zoom, and 1-click SVG download) paired with a glanceable Line deck tracking exploration progress.
+- **Stage 2 — Code Hike Scrolly-Stepper**: Selecting any Line docks the Transit Map into a compact live strip and opens a two-column walkthrough — scroll or use `↑`/`↓` keys on the left (`In → Does → Out`, git churn/bus-factor/co-change signals, expandable Local stops for helpers/models/tests) synced with **Spotlighted Source Code** on the right.
+- **First-PR Toolkit**:
+  - **Blast-Radius Highlight**: `< 2 ms` in-memory BFS highlights upstream callers (amber), downstream impact (rose), affected Lines, and linked tests.
+  - **A → B Route Finder (`⌘K`)**: Shortest call / HTTP seam / import path across files, overlaid directly onto the Transit Map.
+  - **Station Yard / File Index**: Searchable drawer covering every indexed file (`All`, `On Lines`, `Off-Line`, `Tests`, and language filters).
+  - **Open in Editor**: 1-click `vscode://file/...` and `cursor://file/...` deep links anchored to the active symbol line.
+- **Dependency Diet & Optional Cached LLM**: Backend uses only `tree-sitter` (+ 4 language grammars) and Python 3.12 stdlib (`sqlite3`, `ThreadingHTTPServer`, `urllib.request`). Frontend uses only `react`, `react-dom`, and `lucide-react` (zero WASM, zero WebGL). Optional LLM enrichment (`llama.cpp` → OpenAI-compatible → Gemini) falls back cleanly to deterministic AST narratives.
 
 ---
 
 ## CLI
 
-Catalog data defaults to `.codecity/` (override with `codecity --data-dir <path> ...`).
+Store data defaults to `.codecity/` (override with `codecity --data-dir <path> ...`).
 
 | Command | Purpose |
 | :--- | :--- |
-| `codecity analyze <source>` | Analyze a local repo or Git URL (`--max-keyframes`, `--workers`, `--semantic`, `--owner`, `--repo`) |
-| `codecity list` | List analyzed repositories, snapshot counts, file counts, and health grades |
-| `codecity serve` | Start the FastAPI control plane, Quack CORS proxy, and built Studio UI (`--host`, `--port`, `--open`, `--auto-exit`, `--no-replace`) |
-| `codecity dev` | Start FastAPI + Vite HMR together (`bun dev` alias; auto-replaces older instances, opens browser, auto-exits on tab close) |
+| `codecity analyze <source>` | Analyze HEAD of a local repo or Git URL (`--owner`, `--repo`, `--semantic`, `--llm auto\|off`) |
+| `codecity list` | List analyzed repositories, repo kind, Transit Line counts, station counts, and file counts |
+| `codecity serve` | Start the stdlib HTTP control plane and built Studio UI (`--host`, `--port`, `--open`, `--auto-exit`, `--no-replace`) |
+| `codecity dev` | Start stdlib server + Vite HMR together (`bun dev` alias; auto-replaces older instances, opens browser, auto-exits on tab close) |
 | `codecity stop` | Cleanly stop a running local `codecity dev` or `codecity serve` instance (`bun run stop` alias; `--force`) |
-| `codecity export <owner/repo>` | Export a static DuckDB-Wasm bundle (`--out <dir>`, `--postcard`) |
+| `codecity export <owner/repo>` | Export a static bundle + `transit-map.svg` + `badge.svg` (`--out <dir>`, `--include-source`) |
 
 ---
 
@@ -105,10 +92,10 @@ Catalog data defaults to `.codecity/` (override with `codecity --data-dir <path>
 
 | Layer | Stack | Role |
 | :--- | :--- | :--- |
-| **Analyzer** | `Tree-sitter`, `ruff`, `bun`, `git worktree` | Multi-worker keyframe AST, complexity, lint, churn, and dependency extraction with symlink/SSRF validation, sanitized `bun lint`/`bun fmt` config isolation, and hook/SSH-config-disabled Git execution |
-| **Lakehouse** | `DuckDB 2.0`, `DuckLake 1.1`, `Quack` | Concurrent nested schemas (`repos.<owner>.<repo>`), `VARIANT` metrics, Parquet export, and audit feeds |
-| **Control Plane** | `FastAPI`, `uvicorn`, stdlib HTTP, SSE | Thin local server with bounded per-repo jobs and Mayor locks, `Host` & CSRF origin checks, validated payloads, SSE progress, atomic exports, localhost Quack proxy, sandboxed SVG badges, and Mayor Git actions |
-| **Studio UI** | `React`, `DuckDB-Wasm`, `Canvas 2D`, bare `Three.js` | Client-side Parquet SQL analytics (snapshots, blast radius, city tours, health reports), in-memory Refactor Sandbox overlays, and instanced 2D/3D rendering across Live and Static modes (Vite + React Fast Refresh) |
+| **Analyzer** | `Tree-sitter` (Python, TS/JS, Go, Rust), single-pass `git log` | Symbol signatures, call sites, cross-boundary HTTP seam matching, test links, 90-day churn/bus-factor/co-change, deterministic + optional LLM Journey Synthesis |
+| **Storage** | Atomic JSON + `sqlite3` WAL | Per-repo HEAD `TransitBundle` JSON (`.codecity/repos/<owner>__<repo>.json`), catalog `.codecity/index.json`, and content-addressed LLM summary cache |
+| **Control Plane** | Python stdlib `ThreadingHTTPServer` + SSE | Localhost-validated REST & SSE API (`/api/repos`, `/api/analyze`, `/api/jobs/<id>/events`, `/api/repos/.../source`, `/api/export`, `/api/heartbeat`, `/api/shutdown`) and static SPA server |
+| **Studio UI** | `React 19`, `lucide-react`, Tailwind CSS, pure SVG | Two-stage Transit Map + Scrolly-Stepper workspace, zero-dep syntax tokenizer, in-memory graph BFS, and static/live dual mode |
 
 ---
 
@@ -117,7 +104,7 @@ Catalog data defaults to `.codecity/` (override with `codecity --data-dir <path>
 Run the full verification suite across backend and frontend:
 
 ```bash
-# Backend formatting, lint, unit/API tests, and Playwright E2E
+# Backend formatting, lint, and unit/server tests
 uv run ruff format --check backend/src backend/tests
 uv run ruff check backend/src backend/tests
 uv run --extra dev pytest -v
