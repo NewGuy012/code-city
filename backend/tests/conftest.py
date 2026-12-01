@@ -59,7 +59,7 @@ def create_polyglot_fixture_repo(repo_dir: Path) -> Path:
     )
     (repo_dir / "README.md").write_text(
         "# Poly City\n\n"
-        "The `api` district routes incoming HTTP requests and coordinates core workflows.\n"
+        "The `api` module routes incoming HTTP requests and coordinates core workflows.\n"
     )
 
     (repo_dir / "api").mkdir()

@@ -116,6 +116,17 @@ def safe_repo_target(repo_root: Path, rel_path: str) -> Path:
     return cand
 
 
+def read_text_limited(path: Path, *, max_bytes: int = MAX_ANALYZED_FILE_BYTES) -> str | None:
+    """Read UTF-8 text if `path` is a regular non-binary file within `max_bytes`."""
+    try:
+        if not path.is_file() or path.stat().st_size > max_bytes:
+            return None
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        return None if "\x00" in text[:1024] else text
+    except OSError:
+        return None
+
+
 def safe_read_text(
     root: Path,
     path: Path,
@@ -135,15 +146,10 @@ def safe_read_text(
         else:
             rel = path
         resolved = _walk_no_symlink(root_res, rel)
-        if not resolved.is_relative_to(root_res) or not resolved.is_file():
+        if not resolved.is_relative_to(root_res):
             return None
-        if resolved.stat().st_size > max_bytes:
-            return None
-        text = resolved.read_text(encoding="utf-8", errors="ignore")
-        if "\x00" in text[:1024]:
-            return None
-        return text
-    except (OSError, ValueError):
+        return read_text_limited(resolved, max_bytes=max_bytes)
+    except ValueError:
         return None
 
 

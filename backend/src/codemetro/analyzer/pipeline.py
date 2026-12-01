@@ -18,7 +18,6 @@ from codemetro.analyzer.semantic import (
     match_doc_for_file,
 )
 from codemetro.analyzer.treesitter_core import AstFileInfo, scan_worktree_ast
-from codemetro.fs_utils import is_sensitive_file, safe_read_text
 from codemetro.models import (
     TRANSIT_SCHEMA_VERSION,
     FileEntry,
@@ -134,18 +133,11 @@ def analyze_repository(
     repo_path = resolve_git_repo(source, repo_store.data_dir / "clones")
 
     _emit(on_progress, "ast_scan", "Scanning HEAD AST & symbol signatures...", 22.0)
-    ast_files = scan_worktree_ast(repo_path)
+    sources_by_file: dict[str, str] = {}
+    ast_files = scan_worktree_ast(repo_path, sources_out=sources_by_file)
     docs_ctx = (
         extract_repo_docs_context(repo_path) if semantic else RepoDocsContext(title=repo_slug)
     )
-
-    sources_by_file: dict[str, str] = {}
-    for rel in ast_files:
-        if is_sensitive_file(rel):
-            continue
-        txt = safe_read_text(repo_path, repo_path / rel)
-        if txt is not None:
-            sources_by_file[rel] = txt
 
     _emit(on_progress, "git_signals", "Computing 90-day Git churn & co-change signals...", 40.0)
     commit_sha, committed_at, git_signals = parse_head_git_signals(repo_path, set(ast_files.keys()))

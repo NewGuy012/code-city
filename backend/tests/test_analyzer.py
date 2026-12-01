@@ -58,6 +58,7 @@ def test_polyglot_pipeline_builds_transit_lines_call_graph_and_git_signals(
     assert ("tests/test_engine.py", "core/engine.py", "test_link") in edge_pairs
 
     by_file = {f.file_path: f for f in bundle.files}
+    assert ".env.production" not in by_file and "certs/tls.key" not in by_file
     assert {"python", "typescript", "go", "rust"}.issubset({f.language for f in bundle.files})
     assert by_file["tests/test_engine.py"].is_test is True
     assert by_file["api/routes.py"].git_signals.churn_90d >= 2

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 import re
@@ -135,15 +136,18 @@ def resolve_git_repo(source: str, clones_dir: Path) -> Path:
         _validate_remote_url(cleaned)
         clones_root = clones_dir.resolve()
         clones_root.mkdir(parents=True, exist_ok=True)
-        slug = (
+        digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
+        prefix = (
             re.sub(r"[^a-zA-Z0-9._-]+", "_", cleaned.rstrip("/").removesuffix(".git")).strip(".")
             or "repo"
-        )
-        dest = (clones_root / slug).resolve()
+        )[:80]
+        dest = (clones_root / f"{prefix}_{digest}").resolve()
         if not dest.is_relative_to(clones_root) or dest == clones_root:
             raise ValueError(f"Unsafe clone destination for {source}")
         if (dest / ".git").exists():
-            run_git(dest, ["fetch", "--depth", "120", "--quiet"], check=False, timeout=120)
+            fetch = run_git(dest, ["fetch", "--depth", "120", "--quiet"], check=False, timeout=120)
+            if fetch.returncode == 0:
+                run_git(dest, ["reset", "--hard", "FETCH_HEAD"], check=False)
             return dest
         run_git(
             None,
@@ -169,21 +173,6 @@ def parse_head_git_signals(
     active_files: set[str] | None = None,
 ) -> tuple[str, str, dict[str, GitSignals]]:
     """Compute `(commit_sha, committed_at_iso, file -> GitSignals)` in one `git log` pass."""
-    head_proc = run_git(repo_path, ["log", "-1", "--format=%H%x00%aI"], check=False)
-    if head_proc.returncode != 0 or not head_proc.stdout.strip():
-        return "HEAD", datetime.now(UTC).isoformat(), {}
-
-    head_parts = head_proc.stdout.strip().split("\x00", 1)
-    head_sha = head_parts[0].strip() or "HEAD"
-    head_iso = head_parts[1].strip() if len(head_parts) > 1 else datetime.now(UTC).isoformat()
-    try:
-        head_dt = datetime.fromisoformat(head_iso).astimezone(UTC).replace(tzinfo=None)
-    except ValueError:
-        head_dt = datetime.now(UTC).replace(tzinfo=None)
-        head_iso = datetime.now(UTC).isoformat()
-
-    cutoff_dt = head_dt - timedelta(days=ROLLING_WINDOW_DAYS)
-
     log_proc = run_git(
         repo_path,
         [
@@ -195,8 +184,8 @@ def parse_head_git_signals(
         ],
         check=False,
     )
-    if log_proc.returncode != 0 or not log_proc.stdout:
-        return head_sha, head_iso, {}
+    if log_proc.returncode != 0 or not log_proc.stdout.strip():
+        return "HEAD", datetime.now(UTC).isoformat(), {}
 
     file_commits: dict[str, set[str]] = defaultdict(set)
     file_lines: dict[str, int] = defaultdict(int)
@@ -204,6 +193,10 @@ def parse_head_git_signals(
     file_authors: dict[str, set[str]] = defaultdict(set)
     commit_files: dict[str, set[str]] = defaultdict(set)
 
+    head_sha = "HEAD"
+    head_iso = ""
+    head_dt: datetime | None = None
+    cutoff_dt: datetime | None = None
     cur_sha = ""
     cur_in_window = False
     cur_author = ""
@@ -220,8 +213,14 @@ def parse_head_git_signals(
             try:
                 cur_dt = datetime.fromisoformat(ts_str).astimezone(UTC).replace(tzinfo=None)
             except ValueError:
-                cur_dt = head_dt
-            cur_in_window = cur_dt >= cutoff_dt
+                cur_dt = head_dt or datetime.now(UTC).replace(tzinfo=None)
+                ts_str = ts_str.strip() or datetime.now(UTC).isoformat()
+            if head_dt is None:
+                head_sha = cur_sha.strip() or "HEAD"
+                head_iso = ts_str.strip() or datetime.now(UTC).isoformat()
+                head_dt = cur_dt
+                cutoff_dt = head_dt - timedelta(days=ROLLING_WINDOW_DAYS)
+            cur_in_window = cutoff_dt is not None and cur_dt >= cutoff_dt
             cur_bugfix = bool(BUGFIX_RE.search(subject))
             continue
 
@@ -288,4 +287,4 @@ def parse_head_git_signals(
             cochange_files=cochange_list,
         )
 
-    return head_sha, head_iso, signals
+    return head_sha, head_iso or datetime.now(UTC).isoformat(), signals

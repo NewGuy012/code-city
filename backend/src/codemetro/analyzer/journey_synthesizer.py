@@ -6,10 +6,10 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from codemetro.analyzer.graph_builder import CodeGraph, EntrypointCandidate
+from codemetro.analyzer.graph_builder import CodeGraph, EntrypointCandidate, primary_file_symbol
 from codemetro.analyzer.semantic import RepoDocsContext, match_doc_for_file
 from codemetro.analyzer.treesitter_core import AstFileInfo
-from codemetro.fs_utils import is_sensitive_file
+from codemetro.fs_utils import is_sensitive_file, truncate_text
 from codemetro.models import (
     LINE_PALETTE,
     CallEdge,
@@ -41,14 +41,6 @@ _DATA_WORDS = (
     "load",
     "save",
 )
-
-
-def _clean_text(text: str, limit: int = 200) -> str:
-    collapsed = re.sub(r"\s+", " ", str(text or "")).strip()
-    if len(collapsed) <= limit:
-        return collapsed
-    cut = collapsed[:limit].rsplit(" ", 1)[0].rstrip(",;:")
-    return f"{cut}..." if cut else collapsed[:limit]
 
 
 def _human_symbol_title(file_path: str, sym_name: str, role: str) -> str:
@@ -173,7 +165,7 @@ def _summarize_in_does_out(
 
     # DOES
     if doc:
-        does_summary = _clean_text(doc, 110)
+        does_summary = truncate_text(doc, 110)
     elif role == "seam" and outgoing_edge is not None:
         does_summary = f"Sends {outgoing_edge.label} across API boundary"
     elif role == "ui":
@@ -206,13 +198,13 @@ def _summarize_in_does_out(
     # NARRATIVE
     parts: list[str] = []
     if doc:
-        parts.append(_clean_text(doc, 180))
+        parts.append(truncate_text(doc, 180))
     else:
         parts.append(
             f"`{sym.name if sym else Path(file_path).stem}` in `{file_path}` acts as a {role} step."
         )
     if readme_note and readme_note not in parts[0]:
-        parts.append(_clean_text(readme_note, 130))
+        parts.append(truncate_text(readme_note, 130))
     if outgoing_edge is not None:
         tgt_file = Path(outgoing_edge.target_file).name
         if outgoing_edge.kind == "http_seam":
@@ -223,11 +215,11 @@ def _summarize_in_does_out(
             tgt_sym = outgoing_edge.target_symbol.split("::")[-1]
             parts.append(f"Next, it hands off to `{tgt_sym}` in `{tgt_file}`.")
 
-    narrative = _clean_text(" ".join(parts), 320)
+    narrative = truncate_text(" ".join(parts), 320)
     return (
-        _clean_text(in_summary, 90),
-        _clean_text(does_summary, 110),
-        _clean_text(out_summary, 100),
+        truncate_text(in_summary, 90),
+        truncate_text(does_summary, 110),
+        truncate_text(out_summary, 100),
         narrative,
     )
 
@@ -250,6 +242,9 @@ def _build_local_stops(
     ast_files: dict[str, AstFileInfo],
     sources_by_file: dict[str, str],
     express_file_set: set[str],
+    out_by_sym: dict[str, list[CallEdge]],
+    out_by_file: dict[str, list[CallEdge]],
+    tests_by_target: dict[str, list[CallEdge]],
 ) -> list[LocalStop]:
     locals_out: list[LocalStop] = []
     seen_ids: set[str] = set()
@@ -305,25 +300,29 @@ def _build_local_stops(
                 relation=relation,
                 start_line=sline,
                 end_line=eline,
-                summary=_clean_text(summary, 140),
+                summary=truncate_text(summary, 140),
                 snippet=snippet,
             )
         )
 
     # 1. Linked tests pointing to `file_path`
-    for edge in graph.edges:
-        if edge.kind == "test_link" and edge.target_file == file_path:
-            test_syms = graph.symbols_by_file.get(edge.source_file, ())
-            t_sym = test_syms[0] if test_syms else None
-            _add(t_sym, edge.source_file, "test", f"Tests {Path(file_path).name}")
+    for edge in tests_by_target.get(file_path, ()):
+        test_syms = graph.symbols_by_file.get(edge.source_file, ())
+        _add(
+            test_syms[0] if test_syms else None,
+            edge.source_file,
+            "test",
+            f"Tests {Path(file_path).name}",
+        )
 
     # 2. Direct callees not already Express stops on this line
-    for edge in graph.edges:
-        if edge.kind == "call" and (edge.source_symbol == sym_id or edge.source_file == file_path):
-            if edge.target_file in express_file_set and edge.target_file != file_path:
-                continue
-            tgt_sym = graph.symbols_by_id.get(edge.target_symbol)
-            _add(tgt_sym, edge.target_file, "callee" if edge.target_file != file_path else "helper")
+    for edge in (*out_by_sym.get(sym_id, ()), *out_by_file.get(file_path, ())):
+        if edge.kind != "call":
+            continue
+        if edge.target_file in express_file_set and edge.target_file != file_path:
+            continue
+        tgt_sym = graph.symbols_by_id.get(edge.target_symbol)
+        _add(tgt_sym, edge.target_file, "callee" if edge.target_file != file_path else "helper")
 
     # 3. Data models / types in same file or imported files
     for cand_file in [file_path, *graph.imports_by_file.get(file_path, ())[:4]]:
@@ -340,22 +339,13 @@ def _trace_chain(
     ast_files: dict[str, AstFileInfo],
     used_files: set[str],
     used_edges: set[tuple[str, str]],
+    out_by_sym: dict[str, list[CallEdge]],
+    out_by_file: dict[str, list[CallEdge]],
 ) -> list[tuple[str, SymbolNode | None, CallEdge | None]]:
     """Trace an Express path (up to 8 stops) starting at `start`."""
-    out_by_sym: dict[str, list[CallEdge]] = defaultdict(list)
-    out_by_file: dict[str, list[CallEdge]] = defaultdict(list)
-    for edge in graph.edges:
-        if edge.kind in {"call", "http_seam", "import"}:
-            out_by_sym[edge.source_symbol].append(edge)
-            out_by_file[edge.source_file].append(edge)
-
     start_sym = graph.symbols_by_id.get(start.symbol_id) if start.symbol_id else None
     if start_sym is None or start_sym.kind in {"interface", "type", "enum", "const"}:
-        syms = graph.symbols_by_file.get(start.file_path, ())
-        start_sym = next(
-            (s for s in syms if s.kind in {"fn", "component", "method", "hook", "class"}),
-            start_sym or (syms[0] if syms else None),
-        )
+        start_sym = primary_file_symbol(graph.symbols_by_file.get(start.file_path, []))
 
     chain: list[tuple[str, SymbolNode | None, CallEdge | None]] = [
         (start.file_path, start_sym, None)
@@ -367,7 +357,7 @@ def _trace_chain(
 
     for _ in range(_MAX_STOPS_PER_LINE - 1):
         cur_sym_id = cur_sym.id if cur_sym else f"{cur_file}::__module__"
-        cand_edges = list(out_by_sym.get(cur_sym_id, ())) + list(out_by_file.get(cur_file, ()))
+        cand_edges = (*out_by_sym.get(cur_sym_id, ()), *out_by_file.get(cur_file, ()))
 
         best_edge: CallEdge | None = None
         best_score = -1e9
@@ -423,11 +413,7 @@ def _trace_chain(
 
         next_sym = graph.symbols_by_id.get(best_edge.target_symbol)
         if next_sym is None or next_sym.kind in {"interface", "type", "enum", "const"}:
-            syms = graph.symbols_by_file.get(best_edge.target_file, ())
-            next_sym = next(
-                (s for s in syms if s.kind in {"fn", "component", "method", "hook", "class"}),
-                next_sym or (syms[0] if syms else None),
-            )
+            next_sym = primary_file_symbol(graph.symbols_by_file.get(best_edge.target_file, []))
 
         chain.append((best_edge.target_file, next_sym, best_edge))
         visited_files.add(best_edge.target_file)
@@ -438,12 +424,10 @@ def _trace_chain(
 
 
 def _synthesize_line_name(
-    idx: int,
     start: EntrypointCandidate,
     chain: list[tuple[str, SymbolNode | None, CallEdge | None]],
 ) -> tuple[str, str, str]:
     """Produce `(name, trigger, summary)` for one Transit Line."""
-    has_seam = any(edge is not None and edge.kind == "http_seam" for _, _, edge in chain)
     seam_edge = next(
         (edge for _, _, edge in chain if edge is not None and edge.kind == "http_seam"),
         None,
@@ -480,12 +464,12 @@ def _synthesize_line_name(
         chain_txt = " → ".join(stop_names)
     else:
         chain_txt = f"{stop_names[0]} → {' → '.join(stop_names[1:-1][:2])} → {stop_names[-1]}"
-    seam_note = f" across `{seam_edge.label}`" if has_seam and seam_edge else ""
-    summary = _clean_text(
+    seam_note = f" across `{seam_edge.label}`" if seam_edge else ""
+    summary = truncate_text(
         f"Follows {trigger}{seam_note}: {chain_txt} ({len(chain)} express stops).",
         200,
     )
-    return _clean_text(name, 56), _clean_text(trigger, 72), summary
+    return truncate_text(name, 56), truncate_text(trigger, 72), summary
 
 
 def synthesize_journeys(
@@ -498,6 +482,16 @@ def synthesize_journeys(
     """Synthesize 4-6 distinct Express Transit Lines (4-8 stops each when available)."""
     non_test_count = sum(1 for info in ast_files.values() if not info.signals.get("is_test"))
     min_stops = _MIN_STOPS_RICH_REPO if non_test_count >= 12 else 2
+
+    out_by_sym: dict[str, list[CallEdge]] = defaultdict(list)
+    out_by_file: dict[str, list[CallEdge]] = defaultdict(list)
+    tests_by_target: dict[str, list[CallEdge]] = defaultdict(list)
+    for edge in graph.edges:
+        if edge.kind in {"call", "http_seam", "import"}:
+            out_by_sym[edge.source_symbol].append(edge)
+            out_by_file[edge.source_file].append(edge)
+        elif edge.kind == "test_link":
+            tests_by_target[edge.target_file].append(edge)
 
     candidates = list(graph.entrypoints)
     # Append fallback production files as candidate starts if entrypoints are sparse
@@ -517,7 +511,6 @@ def synthesize_journeys(
                 role="service",
                 score=10.0,
                 trigger=f"`{Path(rel).name}`",
-                label=Path(rel).stem,
             )
         )
 
@@ -540,7 +533,9 @@ def synthesize_journeys(
             ):
                 continue
 
-            chain = _trace_chain(cand, graph, ast_files, used_files, used_edges)
+            chain = _trace_chain(
+                cand, graph, ast_files, used_files, used_edges, out_by_sym, out_by_file
+            )
             if len(chain) < min_len:
                 continue
 
@@ -569,7 +564,9 @@ def synthesize_journeys(
     # Last resort on ultra-tiny repos (1-2 files total): include single-file entrypoint
     if not selected and candidates:
         cand = candidates[0]
-        chain = _trace_chain(cand, graph, ast_files, used_files, used_edges)
+        chain = _trace_chain(
+            cand, graph, ast_files, used_files, used_edges, out_by_sym, out_by_file
+        )
         if chain:
             selected.append((cand, chain))
 
@@ -578,7 +575,7 @@ def synthesize_journeys(
         code = f"L{idx + 1}"
         color = LINE_PALETTE[idx % len(LINE_PALETTE)]
         line_id = f"line_{idx + 1}"
-        name, trigger, summary = _synthesize_line_name(idx, cand, chain)
+        name, trigger, summary = _synthesize_line_name(cand, chain)
         express_files = {fp for fp, _, _ in chain}
 
         stops: list[StationStop] = []
@@ -598,7 +595,15 @@ def synthesize_journeys(
                 fp, sym, info, role, outgoing_edge, incoming_edge, docs_ctx
             )
             local_stops = _build_local_stops(
-                fp, sym, graph, ast_files, sources_by_file, express_files
+                fp,
+                sym,
+                graph,
+                ast_files,
+                sources_by_file,
+                express_files,
+                out_by_sym,
+                out_by_file,
+                tests_by_target,
             )
             snippet = _build_code_window(fp, info.language, src_txt, sline, eline)
 

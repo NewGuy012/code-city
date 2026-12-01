@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
-from codemetro.fs_utils import safe_read_text
+from codemetro.fs_utils import safe_read_text, truncate_text
 
 _HTML_TAG_RE = re.compile(
     r"</?(?:div|p|a|img|h[1-6]|br|hr|span|strong|em|b|i|code|pre|ul|ol|li|table|thead|tbody|tr|td|th|center)\b[^>]*>",
@@ -44,8 +44,6 @@ class RepoDocsContext:
 
     title: str = ""
     overview: str = ""
-    features: list[str] = field(default_factory=list)
-    architecture_notes: list[str] = field(default_factory=list)
     readme_excerpt: str = ""
     combined_docs: str = ""
 
@@ -59,12 +57,10 @@ def _clean_markdown_line(line: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def _parse_readme_sections(raw_md: str) -> tuple[str, str, list[str], list[str], str]:
-    """Extract title, lead overview, feature bullets, architecture notes, and clean excerpt."""
+def _parse_readme_sections(raw_md: str) -> tuple[str, str, str]:
+    """Extract title, lead overview, and clean excerpt."""
     title = ""
     lead_chunks: list[str] = []
-    features: list[str] = []
-    arch_notes: list[str] = []
     excerpt_lines: list[str] = []
 
     section = "lead"
@@ -96,11 +92,7 @@ def _parse_readme_sections(raw_md: str) -> tuple[str, str, list[str], list[str],
         if stripped.startswith(("## ", "### ")):
             heading = _clean_markdown_line(stripped.lstrip("#").strip())
             low = heading.lower()
-            if any(k in low for k in ("feature", "capabilit", "what it does", "highlight")):
-                section = "features"
-            elif any(k in low for k in ("architect", "structure", "module", "layer", "design")):
-                section = "arch"
-            elif any(k in low for k in ("overview", "about", "intro", "summary")):
+            if any(k in low for k in ("overview", "about", "intro", "summary")):
                 section = "overview"
             else:
                 section = "other"
@@ -114,39 +106,26 @@ def _parse_readme_sections(raw_md: str) -> tuple[str, str, list[str], list[str],
         cleaned = _clean_markdown_line(stripped)
         if not cleaned or len(cleaned) < 4:
             continue
-        # Skip nav bar lines like "Quickstart · Features · CLI"
         if (cleaned.count("·") >= 1 and len(cleaned) < 45 and cleaned.endswith("·")) or (
             cleaned.count("·") >= 3 and len(cleaned) < 90
         ):
             continue
 
         is_bullet = stripped.startswith(("- ", "* ", "+ ")) or bool(re.match(r"^\d+\.\s", stripped))
-        if is_bullet:
-            bullet_txt = cleaned.lstrip("-*+ ").strip()
-            if section == "features" and len(features) < 6:
-                features.append(bullet_txt[:180])
-            elif section == "arch" and len(arch_notes) < 6:
-                arch_notes.append(bullet_txt[:180])
-        elif stripped.startswith("|"):
-            if not re.match(r"^\|[\s:|-]+\|$", stripped):
-                cells = [c.strip() for c in cleaned.strip("|").split("|") if c.strip()]
-                is_header = len(cells) >= 2 and cells[0].lower() in {"layer", "command", "metric"}
-                if len(cells) >= 2 and not is_header:
-                    row_txt = " — ".join(cells[:3])
-                    if section == "arch" and len(arch_notes) < 6:
-                        arch_notes.append(row_txt[:180])
-        else:
-            if section in {"lead", "overview"} and len(lead_chunks) < 3:
-                lead_chunks.append(cleaned)
-            elif section == "arch" and len(arch_notes) < 6:
-                arch_notes.append(cleaned[:180])
+        if (
+            not is_bullet
+            and not stripped.startswith("|")
+            and section in {"lead", "overview"}
+            and len(lead_chunks) < 3
+        ):
+            lead_chunks.append(cleaned)
 
         if len(" ".join(excerpt_lines)) < 1500 and not stripped.startswith("| :---"):
             excerpt_lines.append(cleaned)
 
-    overview = " ".join(lead_chunks)[:420].strip()
+    overview = truncate_text(" ".join(lead_chunks), 420)
     excerpt = "\n".join(excerpt_lines)[:1600].strip()
-    return title, overview, features, arch_notes, excerpt
+    return title, overview, excerpt
 
 
 def _manifest_fallback_overview(repo_path: Path) -> tuple[str, str]:
@@ -192,8 +171,8 @@ def extract_repo_docs_context(repo_path: Path) -> RepoDocsContext:
                 doc_chunks.append(txt)
 
     combined = "\n".join(doc_chunks)
-    title, overview, features, arch_notes, excerpt = (
-        _parse_readme_sections(primary_readme) if primary_readme else ("", "", [], [], "")
+    title, overview, excerpt = (
+        _parse_readme_sections(primary_readme) if primary_readme else ("", "", "")
     )
     if not overview:
         m_title, m_desc = _manifest_fallback_overview(repo_path)
@@ -203,14 +182,12 @@ def extract_repo_docs_context(repo_path: Path) -> RepoDocsContext:
     return RepoDocsContext(
         title=title or repo_path.name,
         overview=overview,
-        features=features,
-        architecture_notes=arch_notes,
         readme_excerpt=excerpt or overview,
         combined_docs=combined,
     )
 
 
-_COMMON_DISTRICT_WORDS = frozenset(
+_COMMON_MODULE_WORDS = frozenset(
     {
         "api",
         "app",
@@ -232,8 +209,7 @@ _COMMON_DISTRICT_WORDS = frozenset(
 
 
 def _summarize_doc_for_keyword(doc_text: str, keyword: str) -> str | None:
-    # Prefer explicit code-styled (`keyword` or keyword/) mentions so common words like
-    # "core" don't falsely match generic prose in sentences describing other districts.
+    # Prefer code-styled (`keyword` or keyword/) mentions to avoid generic prose false positives.
     escaped = re.escape(keyword)
     for pat_str in (
         rf"([^\n]*`{escaped}/?`[^\n]*?(?:\.(?=\s|$)|(?=\n|$)))",
@@ -244,7 +220,7 @@ def _summarize_doc_for_keyword(doc_text: str, keyword: str) -> str | None:
             cleaned = _clean_markdown_line(match.group(1).strip().strip("|"))
             return cleaned[:160] if cleaned else None
 
-    if keyword.lower() in _COMMON_DISTRICT_WORDS:
+    if keyword.lower() in _COMMON_MODULE_WORDS:
         return None
     pattern = re.compile(
         rf"([^\n]*\b{escaped}\b[^\n]*?(?:\.(?=\s|$)|(?=\n|$)))",

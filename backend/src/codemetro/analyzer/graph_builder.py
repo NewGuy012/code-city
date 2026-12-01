@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from codemetro.analyzer.treesitter_core import (
@@ -170,7 +170,6 @@ class EntrypointCandidate:
     role: str
     score: float
     trigger: str
-    label: str
 
 
 @dataclass
@@ -184,8 +183,6 @@ class CodeGraph:
     imported_by_file: dict[str, list[str]]
     edges: list[CallEdge]
     entrypoints: list[EntrypointCandidate]
-    route_handlers: dict[str, list[AstRouteHandler]] = field(default_factory=dict)
-    http_calls: dict[str, list[AstHttpCall]] = field(default_factory=dict)
 
 
 def _strip_jsonc(raw: str) -> str:
@@ -705,8 +702,8 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
             continue
         if (src, dst) in connected_file_pairs:
             continue
-        src_sym = _primary_file_symbol(symbols_by_file.get(src, []))
-        dst_sym = _primary_file_symbol(symbols_by_file.get(dst, []))
+        src_sym = primary_file_symbol(symbols_by_file.get(src, []))
+        dst_sym = primary_file_symbol(symbols_by_file.get(dst, []))
         src_id = src_sym.id if src_sym else f"{src}::__module__"
         dst_id = dst_sym.id if dst_sym else f"{dst}::__module__"
         _add_edge(
@@ -741,12 +738,11 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
         imported_by_file=dict(imported_by_file),
         edges=edges,
         entrypoints=entrypoints,
-        route_handlers=handlers_by_file,
-        http_calls=calls_by_file,
     )
 
 
-def _primary_file_symbol(syms: list[SymbolNode]) -> SymbolNode | None:
+def primary_file_symbol(syms: list[SymbolNode]) -> SymbolNode | None:
+    """Return the first executable symbol in `syms`, falling back to `syms[0]`."""
     if not syms:
         return None
     return next(
@@ -807,7 +803,6 @@ def _rank_entrypoints(
                     role="handler",
                     score=base_score,
                     trigger=f"{rh.method} {rh.path_pattern}",
-                    label=f"{rh.method} {rh.path_pattern}",
                 )
             )
 
@@ -840,7 +835,6 @@ def _rank_entrypoints(
                     role="ui",
                     score=score,
                     trigger=f"User opens {stem}",
-                    label=f"{stem} UI Flow",
                 )
             )
 
@@ -865,7 +859,6 @@ def _rank_entrypoints(
                     role="entry",
                     score=score,
                     trigger=f"CLI `{Path(rel).stem}`",
-                    label=f"CLI {Path(rel).stem.title()} Pipeline",
                 )
             )
 
@@ -889,18 +882,9 @@ def _rank_entrypoints(
             if is_pkg_root or repo_kind == "library":
                 score += 18.0
             if fan_in == 0:
-                score += 8.0  # Top-level root caller
-            if sym.name in {
-                "main",
-                "boot",
-                "run",
-                "serve",
-                "analyze_repository",
-                "export_static_site",
-            }:
+                score += 8.0
+            if sym.name in {"main", "boot", "run", "serve"}:
                 score += 14.0
-            words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", sym.name.rsplit(".", 1)[-1])
-            clean_label = " ".join(w.capitalize() for w in words.replace("_", " ").split())
             _add(
                 EntrypointCandidate(
                     file_path=rel,
@@ -909,7 +893,6 @@ def _rank_entrypoints(
                     role="entry" if fan_in == 0 else "service",
                     score=score,
                     trigger=f"`{sym.name}()`",
-                    label=f"{clean_label} Flow",
                 )
             )
 
