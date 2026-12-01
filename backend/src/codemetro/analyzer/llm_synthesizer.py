@@ -10,34 +10,53 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from typing import Any
 
 from codemetro.analyzer.semantic import RepoDocsContext
-from codemetro.fs_utils import is_sensitive_file
+from codemetro.fs_utils import is_sensitive_file, truncate_text
 from codemetro.models import TransitLine
-from codemetro.storage.llm_cache import LlmSummaryCache, hash_text, make_cache_key
+from codemetro.storage.llm_cache import PROMPT_VERSION, LlmSummaryCache, hash_text, make_cache_key
 
 DEFAULT_LLAMACPP_URL = "http://127.0.0.1:8080"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 _PROBE_TTL_SECONDS = 20.0
+_MAX_LLM_RESPONSE_BYTES = 2 * 1024 * 1024
 
 _PROBE_LOCK = threading.Lock()
 _PROBE_CACHE: dict[str, tuple[float, bool, str | None]] = {}
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+@dataclass(frozen=True, slots=True)
+class _ProviderSpec:
+    name: str
+    model: str
+    base_url: str = ""
+    api_key: str | None = None
+    timeout: float = 25.0
 
 
 def reset_probe_cache() -> None:
     """Reset cached local LLM health probe state (useful in tests)."""
     with _PROBE_LOCK:
         _PROBE_CACHE.clear()
-
-
-def _cap(text: str, limit: int) -> str:
-    cleaned = " ".join(str(text or "").split()).strip()
-    if len(cleaned) <= limit:
-        return cleaned
-    cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(",;:")
-    return f"{cut}..." if cut else cleaned[:limit]
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
@@ -64,72 +83,37 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
 
 def _env_provider_mode() -> str:
     raw = os.environ.get("CODEMETRO_LLM_PROVIDER", "auto").strip().lower()
-    if raw in {"auto", "llamacpp", "openai_compat", "gemini", "off"}:
-        return raw
-    return "auto"
+    return raw if raw in {"auto", "llamacpp", "openai_compat", "gemini", "off"} else "auto"
 
 
-def _llamacpp_url() -> str:
-    raw = os.environ.get("CODEMETRO_LLAMACPP_URL", DEFAULT_LLAMACPP_URL).strip().rstrip("/")
-    parsed = urllib.parse.urlsplit(raw)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return DEFAULT_LLAMACPP_URL
-    return raw
-
-
-def _openai_base_url() -> str | None:
-    raw = os.environ.get("CODEMETRO_OPENAI_BASE_URL", "").strip().rstrip("/")
+def _http_url_env(name: str, default: str | None = None) -> str | None:
+    raw = os.environ.get(name, default or "").strip().rstrip("/")
     if not raw:
-        return None
+        return default
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return None
+        return default
     return raw
 
 
-def _openai_api_key() -> str | None:
-    return os.environ.get("CODEMETRO_OPENAI_API_KEY", "").strip() or None
+def _str_env(*names: str, default: str = "") -> str:
+    for name in names:
+        val = os.environ.get(name, "").strip()
+        if val:
+            return val
+    return default
 
 
-def _openai_model() -> str:
-    return (
-        os.environ.get("CODEMETRO_OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip()
-        or DEFAULT_OPENAI_MODEL
-    )
+def _timeout_env(name: str, default: float = 25.0) -> float:
+    try:
+        return max(2.0, float(os.environ.get(name, str(default))))
+    except ValueError:
+        return default
 
 
 def _is_local_url(url: str) -> bool:
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
     return host in {"127.0.0.1", "localhost", "::1"}
-
-
-def _gemini_api_key() -> str | None:
-    for key_name in ("CODEMETRO_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        val = os.environ.get(key_name, "").strip()
-        if val:
-            return val
-    return None
-
-
-def _gemini_model() -> str:
-    return (
-        os.environ.get("CODEMETRO_GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
-        or DEFAULT_GEMINI_MODEL
-    )
-
-
-def _llamacpp_timeout() -> float:
-    try:
-        return max(2.0, float(os.environ.get("CODEMETRO_LLAMACPP_TIMEOUT", "25")))
-    except ValueError:
-        return 25.0
-
-
-def _remote_timeout() -> float:
-    try:
-        return max(2.0, float(os.environ.get("CODEMETRO_LLM_TIMEOUT", "25")))
-    except ValueError:
-        return 25.0
 
 
 def _http_json(
@@ -147,12 +131,15 @@ def _http_json(
         body_bytes = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
+            raw_bytes = resp.read(_MAX_LLM_RESPONSE_BYTES + 1)
+            if len(raw_bytes) > _MAX_LLM_RESPONSE_BYTES:
+                return 0, None
+            raw = raw_bytes.decode("utf-8", errors="replace")
             return resp.status, json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
         try:
-            raw = exc.read().decode("utf-8", errors="replace")
+            raw = exc.read(65536).decode("utf-8", errors="replace")
             return exc.code, json.loads(raw) if raw.strip() else None
         except Exception:
             return exc.code, None
@@ -162,7 +149,7 @@ def _http_json(
 
 def probe_llamacpp(*, force: bool = False) -> tuple[bool, str | None]:
     """Check if local `llama.cpp` `llama-server` is reachable and discover its active model."""
-    base_url = _llamacpp_url()
+    base_url = _http_url_env("CODEMETRO_LLAMACPP_URL", DEFAULT_LLAMACPP_URL) or DEFAULT_LLAMACPP_URL
     now = time.monotonic()
     if not force:
         with _PROBE_LOCK:
@@ -170,7 +157,7 @@ def probe_llamacpp(*, force: bool = False) -> tuple[bool, str | None]:
             if cached and (now - cached[0]) < _PROBE_TTL_SECONDS:
                 return cached[1], cached[2]
 
-    override_model = os.environ.get("CODEMETRO_LLAMACPP_MODEL", "").strip() or None
+    override_model = _str_env("CODEMETRO_LLAMACPP_MODEL") or None
     health_status, health_data = _http_json(f"{base_url}/health", timeout=0.8)
     ready = health_status == 200 and (
         not isinstance(health_data, dict)
@@ -197,54 +184,58 @@ def probe_llamacpp(*, force: bool = False) -> tuple[bool, str | None]:
     return ready, (discovered_model if ready else None)
 
 
-def describe_llm_status() -> dict[str, Any]:
-    """Return non-secret LLM runtime status (`llama.cpp` -> `openai_compat` -> `gemini`)."""
+def _resolve_providers(*, allow_cloud: bool) -> list[_ProviderSpec]:
     mode = _env_provider_mode()
     if mode == "off":
-        return {
-            "llm_enabled": False,
-            "llm_provider": None,
-            "llm_model": None,
-            "llm_fallback_provider": None,
-        }
-
-    llama_ready, llama_model = (False, None)
+        return []
+    specs: list[_ProviderSpec] = []
     if mode in {"auto", "llamacpp"}:
-        llama_ready, llama_model = probe_llamacpp()
+        ready, model_name = probe_llamacpp()
+        if ready and model_name:
+            specs.append(
+                _ProviderSpec(
+                    name="llamacpp",
+                    model=model_name,
+                    base_url=_http_url_env("CODEMETRO_LLAMACPP_URL", DEFAULT_LLAMACPP_URL)
+                    or DEFAULT_LLAMACPP_URL,
+                    timeout=_timeout_env("CODEMETRO_LLAMACPP_TIMEOUT"),
+                )
+            )
+    openai_url = _http_url_env("CODEMETRO_OPENAI_BASE_URL")
+    if (
+        openai_url
+        and mode in {"auto", "openai_compat"}
+        and (allow_cloud or _is_local_url(openai_url))
+    ):
+        specs.append(
+            _ProviderSpec(
+                name="openai_compat",
+                model=_str_env("CODEMETRO_OPENAI_MODEL", default=DEFAULT_OPENAI_MODEL),
+                base_url=openai_url,
+                api_key=_str_env("CODEMETRO_OPENAI_API_KEY") or None,
+                timeout=_timeout_env("CODEMETRO_LLM_TIMEOUT"),
+            )
+        )
+    gemini_key = _str_env("CODEMETRO_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+    if allow_cloud and mode in {"auto", "gemini"} and gemini_key:
+        specs.append(
+            _ProviderSpec(
+                name="gemini",
+                model=_str_env("CODEMETRO_GEMINI_MODEL", default=DEFAULT_GEMINI_MODEL),
+                api_key=gemini_key,
+                timeout=_timeout_env("CODEMETRO_LLM_TIMEOUT"),
+            )
+        )
+    return specs
 
-    openai_url = _openai_base_url() if mode in {"auto", "openai_compat"} else None
-    openai_model = _openai_model() if openai_url else None
-    has_gemini = mode in {"auto", "gemini"} and bool(_gemini_api_key())
-    gemini_model = _gemini_model() if has_gemini else None
 
-    if llama_ready:
-        fallback = "openai_compat" if openai_url else ("gemini" if has_gemini else None)
-        return {
-            "llm_enabled": True,
-            "llm_provider": "llamacpp",
-            "llm_model": llama_model,
-            "llm_fallback_provider": fallback,
-        }
-    if openai_url:
-        return {
-            "llm_enabled": True,
-            "llm_provider": "openai_compat",
-            "llm_model": openai_model,
-            "llm_fallback_provider": "gemini" if has_gemini else None,
-        }
-    if has_gemini:
-        return {
-            "llm_enabled": True,
-            "llm_provider": "gemini",
-            "llm_model": gemini_model,
-            "llm_fallback_provider": None,
-        }
-    return {
-        "llm_enabled": False,
-        "llm_provider": None,
-        "llm_model": None,
-        "llm_fallback_provider": None,
-    }
+def describe_llm_status() -> dict[str, Any]:
+    """Return non-secret LLM runtime status (`llama.cpp` -> `openai_compat` -> `gemini`)."""
+    providers = _resolve_providers(allow_cloud=True)
+    if not providers:
+        return {"llm_enabled": False, "llm_provider": None, "llm_model": None}
+    primary = providers[0]
+    return {"llm_enabled": True, "llm_provider": primary.name, "llm_model": primary.model}
 
 
 def _call_openai_compat_json(
@@ -258,9 +249,7 @@ def _call_openai_compat_json(
 ) -> dict[str, Any] | None:
     endpoint = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
     url = f"{endpoint}/chat/completions"
-    headers: dict[str, str] = {}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
     base_payload: dict[str, Any] = {
         "model": model_name,
@@ -280,11 +269,7 @@ def _call_openai_compat_json(
     )
     if status == 400:
         status, data = _http_json(
-            url,
-            method="POST",
-            payload=base_payload,
-            headers=headers,
-            timeout=timeout,
+            url, method="POST", payload=base_payload, headers=headers, timeout=timeout
         )
     if status != 200 or not isinstance(data, dict):
         return None
@@ -302,6 +287,7 @@ def _call_gemini_json(
     *,
     api_key: str,
     model_name: str,
+    timeout: float = 25.0,
 ) -> dict[str, Any] | None:
     safe_model = urllib.parse.quote(model_name, safe=".-_")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:generateContent"
@@ -319,7 +305,7 @@ def _call_gemini_json(
         method="POST",
         payload=payload,
         headers={"x-goog-api-key": api_key},
-        timeout=_remote_timeout(),
+        timeout=timeout,
     )
     if status != 200 or not isinstance(data, dict):
         return None
@@ -334,82 +320,29 @@ def _call_gemini_json(
     return _extract_json_object(str(text)) if text else None
 
 
-def _provider_candidates(*, allow_cloud: bool) -> list[tuple[str, str]]:
-    mode = _env_provider_mode()
-    if mode == "off":
-        return []
-    out: list[tuple[str, str]] = []
-    if mode in {"auto", "llamacpp"}:
-        ready, mname = probe_llamacpp()
-        if ready and mname:
-            out.append(("llamacpp", mname))
-    openai_url = _openai_base_url()
-    if (
-        openai_url
-        and mode in {"auto", "openai_compat"}
-        and (allow_cloud or _is_local_url(openai_url))
-    ):
-        out.append(("openai_compat", _openai_model()))
-    if allow_cloud and mode in {"auto", "gemini"} and _gemini_api_key():
-        out.append(("gemini", _gemini_model()))
-    return out
-
-
-def _invoke_ordered_llm(
+def _invoke_provider(
+    spec: _ProviderSpec,
     system_prompt: str,
     user_prompt: str,
-    *,
-    allow_cloud: bool = True,
-) -> tuple[str, str, dict[str, Any]] | None:
-    mode = _env_provider_mode()
-    if mode == "off":
-        return None
-
-    if mode in {"auto", "llamacpp"}:
-        ready, model_name = probe_llamacpp()
-        if ready and model_name:
-            res = _call_openai_compat_json(
-                _llamacpp_url(),
-                system_prompt,
-                user_prompt,
-                model_name,
-                timeout=_llamacpp_timeout(),
-            )
-            if res is not None:
-                return ("llamacpp", model_name, res)
-
-    openai_url = _openai_base_url()
-    if (
-        openai_url
-        and mode in {"auto", "openai_compat"}
-        and (allow_cloud or _is_local_url(openai_url))
-    ):
-        model_name = _openai_model()
-        res = _call_openai_compat_json(
-            openai_url,
+) -> dict[str, Any] | None:
+    if spec.name == "gemini":
+        if not spec.api_key:
+            return None
+        return _call_gemini_json(
             system_prompt,
             user_prompt,
-            model_name,
-            api_key=_openai_api_key(),
-            timeout=_remote_timeout(),
+            api_key=spec.api_key,
+            model_name=spec.model,
+            timeout=spec.timeout,
         )
-        if res is not None:
-            return ("openai_compat", model_name, res)
-
-    if allow_cloud and mode in {"auto", "gemini"}:
-        api_key = _gemini_api_key()
-        if api_key:
-            model_name = _gemini_model()
-            res = _call_gemini_json(
-                system_prompt,
-                user_prompt,
-                api_key=api_key,
-                model_name=model_name,
-            )
-            if res is not None:
-                return ("gemini", model_name, res)
-
-    return None
+    return _call_openai_compat_json(
+        spec.base_url,
+        system_prompt,
+        user_prompt,
+        spec.model,
+        api_key=spec.api_key,
+        timeout=spec.timeout,
+    )
 
 
 def _apply_journey_payload(
@@ -418,8 +351,7 @@ def _apply_journey_payload(
     payload: dict[str, Any],
 ) -> str:
     """Validate and apply grounded LLM narrative updates without altering AST anchors."""
-    new_overview = _cap(str(payload.get("overview") or ""), 420)
-
+    new_overview = truncate_text(payload.get("overview"), 420)
     raw_lines = payload.get("lines")
     line_updates = raw_lines if isinstance(raw_lines, dict) else {}
 
@@ -427,9 +359,9 @@ def _apply_journey_payload(
         upd = line_updates.get(line.id)
         if not isinstance(upd, dict):
             continue
-        lname = _cap(str(upd.get("name") or ""), 64)
-        lsum = _cap(str(upd.get("summary") or ""), 220)
-        ltrig = _cap(str(upd.get("trigger") or ""), 80)
+        lname = truncate_text(upd.get("name"), 64)
+        lsum = truncate_text(upd.get("summary"), 220)
+        ltrig = truncate_text(upd.get("trigger"), 80)
         if len(lname) >= 4:
             line.name = lname
         if len(lsum) >= 12:
@@ -443,7 +375,6 @@ def _apply_journey_payload(
             supd = stop_updates.get(stop.id)
             if not isinstance(supd, dict):
                 continue
-            # Reject hallucinated anchor mismatches if LLM echoes file_path or symbol_id
             echoed_file = supd.get("file_path")
             if echoed_file is not None and str(echoed_file) != stop.file_path:
                 continue
@@ -455,11 +386,11 @@ def _apply_journey_payload(
             ):
                 continue
 
-            st_title = _cap(str(supd.get("title") or ""), 64)
-            st_in = _cap(str(supd.get("input_summary") or ""), 96)
-            st_does = _cap(str(supd.get("transform_summary") or ""), 120)
-            st_out = _cap(str(supd.get("output_summary") or ""), 110)
-            st_narr = _cap(str(supd.get("narrative") or ""), 340)
+            st_title = truncate_text(supd.get("title"), 64)
+            st_in = truncate_text(supd.get("input_summary"), 96)
+            st_does = truncate_text(supd.get("transform_summary"), 120)
+            st_out = truncate_text(supd.get("output_summary"), 110)
+            st_narr = truncate_text(supd.get("narrative"), 340)
 
             if len(st_title) >= 3:
                 stop.title = st_title
@@ -484,11 +415,12 @@ def enrich_journeys_with_llm(
     cache: LlmSummaryCache | None = None,
 ) -> tuple[str, str, str | None]:
     """Enrich repo overview and Transit Line stop narratives using 1 grounded LLM JSON call."""
-    if _env_provider_mode() == "off" or not lines:
+    if not lines:
         return overview, "ast", None
-
-    has_sensitive = any(is_sensitive_file(st.file_path) for ln in lines for st in ln.stops)
-    allow_cloud = not has_sensitive
+    allow_cloud = not any(is_sensitive_file(st.file_path) for ln in lines for st in ln.stops)
+    providers = _resolve_providers(allow_cloud=allow_cloud)
+    if not providers and _env_provider_mode() == "off":
+        return overview, "ast", None
 
     digest_payload = {
         "repo": repo_slug,
@@ -510,22 +442,20 @@ def enrich_journeys_with_llm(
         ],
     }
     content_hash = hash_text(json.dumps(digest_payload, sort_keys=True))
-    context_hash = hash_text(docs_ctx.readme_excerpt[:800])
+    context_hash = hash_text(f"{PROMPT_VERSION}|{docs_ctx.readme_excerpt[:800]}")
 
-    candidates = _provider_candidates(allow_cloud=allow_cloud)
     if cache is not None:
-        for prov, model in candidates:
+        for spec in providers:
             ck = make_cache_key(
                 kind="journeys",
-                provider=prov,
-                model=model,
+                provider=spec.name,
+                model=spec.model,
                 content_hash=content_hash,
                 context_hash=context_hash,
             )
             hit = cache.get(ck)
             if hit is not None:
-                ov = _apply_journey_payload(overview, lines, hit[2])
-                return ov, hit[0], hit[1]
+                return _apply_journey_payload(overview, lines, hit[2]), hit[0], hit[1]
 
     system_prompt = (
         "You write crisp codebase onboarding walkthroughs for engineers using CodeMetro. "
@@ -584,38 +514,37 @@ def enrich_journeys_with_llm(
         },
     }
 
-    result = _invoke_ordered_llm(system_prompt, json.dumps(user_payload), allow_cloud=allow_cloud)
-    if result is None:
+    user_prompt = json.dumps(user_payload)
+    for spec in providers:
+        llm_json = _invoke_provider(spec, system_prompt, user_prompt)
+        if llm_json is None:
+            continue
         if cache is not None:
-            pref = ("llamacpp", "openai_compat", "gemini") if allow_cloud else ("llamacpp",)
-            any_hit = cache.get_any_for_content(
-                "journeys", content_hash, context_hash, preferred_providers=pref
+            ck = make_cache_key(
+                kind="journeys",
+                provider=spec.name,
+                model=spec.model,
+                content_hash=content_hash,
+                context_hash=context_hash,
             )
-            if any_hit is not None:
-                ov = _apply_journey_payload(overview, lines, any_hit[2])
-                return ov, any_hit[0], any_hit[1]
-        return overview, "ast", None
+            cache.put(
+                ck,
+                kind="journeys",
+                provider=spec.name,
+                model=spec.model,
+                content_hash=content_hash,
+                context_hash=context_hash,
+                repo_slug=repo_slug,
+                target_key="__journeys__",
+                payload=llm_json,
+            )
+        return _apply_journey_payload(overview, lines, llm_json), spec.name, spec.model
 
-    prov, model, llm_json = result
     if cache is not None:
-        ck = make_cache_key(
-            kind="journeys",
-            provider=prov,
-            model=model,
-            content_hash=content_hash,
-            context_hash=context_hash,
+        pref = ("llamacpp", "openai_compat", "gemini") if allow_cloud else ("llamacpp",)
+        any_hit = cache.get_any_for_content(
+            "journeys", content_hash, context_hash, preferred_providers=pref
         )
-        cache.put(
-            ck,
-            kind="journeys",
-            provider=prov,
-            model=model,
-            content_hash=content_hash,
-            context_hash=context_hash,
-            repo_slug=repo_slug,
-            target_key="__journeys__",
-            payload=llm_json,
-        )
-
-    ov = _apply_journey_payload(overview, lines, llm_json)
-    return ov, prov, model
+        if any_hit is not None:
+            return _apply_journey_payload(overview, lines, any_hit[2]), any_hit[0], any_hit[1]
+    return overview, "ast", None

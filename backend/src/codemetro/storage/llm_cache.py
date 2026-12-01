@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
@@ -48,7 +49,7 @@ class LlmSummaryCache:
         return con
 
     def _init_schema(self) -> None:
-        with self._lock, self._connect() as con:
+        with self._lock, contextlib.closing(self._connect()) as con, con:
             con.execute(
                 """
                 CREATE TABLE IF NOT EXISTS llm_summaries (
@@ -74,7 +75,7 @@ class LlmSummaryCache:
 
     def get(self, cache_key: str) -> tuple[str, str, dict[str, Any]] | None:
         """Fetch `(provider, model, payload)` by exact `cache_key`."""
-        with self._lock, self._connect() as con:
+        with self._lock, contextlib.closing(self._connect()) as con:
             row = con.execute(
                 "SELECT provider, model, payload_json FROM llm_summaries "
                 "WHERE cache_key = ? LIMIT 1;",
@@ -97,7 +98,7 @@ class LlmSummaryCache:
         preferred_providers: tuple[str, ...] = ("llamacpp", "openai_compat", "gemini"),
     ) -> tuple[str, str, dict[str, Any]] | None:
         """Fetch cached LLM output for matching content across providers, honoring preference."""
-        with self._lock, self._connect() as con:
+        with self._lock, contextlib.closing(self._connect()) as con:
             rows = con.execute(
                 """
                 SELECT provider, model, payload_json
@@ -137,7 +138,7 @@ class LlmSummaryCache:
         """Persist an LLM response under `cache_key`."""
         now = datetime.now(UTC).isoformat()
         raw = json.dumps(payload, ensure_ascii=False)
-        with self._lock, self._connect() as con:
+        with self._lock, contextlib.closing(self._connect()) as con, con:
             con.execute(
                 """
                 INSERT INTO llm_summaries (
