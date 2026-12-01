@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
+from typing import Any
 
 SKIP_DIRS = frozenset(
     {
@@ -175,6 +178,31 @@ def iter_repo_files(
             if not cand.is_symlink():
                 matches.append(cand)
     return matches
+
+
+def atomic_write_json(dest: Path, payload: Any, *, indent: int | None = 2) -> Path:
+    """Atomically write JSON `payload` to `dest` via a same-directory temp file."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        raw = json.dumps(payload, indent=indent, ensure_ascii=False)
+        if indent is not None:
+            raw += "\n"
+        tmp.write_text(raw, encoding="utf-8")
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+def truncate_text(text: Any, limit: int = 200) -> str:
+    """Collapse whitespace and truncate cleanly at a word boundary."""
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(",;:")
+    return f"{cut}..." if cut else cleaned[:limit]
 
 
 def find_bun() -> str | None:

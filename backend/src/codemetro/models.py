@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from typing import Any
+import functools
+import types
+from dataclasses import MISSING, asdict, dataclass, field, fields, is_dataclass
+from typing import Any, Self, Union, get_args, get_origin, get_type_hints
 
 TRANSIT_SCHEMA_VERSION = 1
 
@@ -17,8 +19,58 @@ LINE_PALETTE = (
 )
 
 
+@functools.lru_cache(maxsize=32)
+def _cached_hints(cls: type[Any]) -> dict[str, Any]:
+    return get_type_hints(cls)
+
+
+def _coerce_value(tp: Any, value: Any) -> Any:
+    origin = get_origin(tp)
+    if origin in (types.UnionType, Union):
+        args = [a for a in get_args(tp) if a is not type(None)]
+        if len(args) == 1:
+            return _coerce_value(args[0], value)
+    if is_dataclass(tp) and isinstance(tp, type):
+        return tp.from_dict(value) if hasattr(tp, "from_dict") else _dataclass_from_dict(tp, value)
+    if origin is list:
+        elem_tp = get_args(tp)[0]
+        return [_coerce_value(elem_tp, x) for x in value] if isinstance(value, list) else []
+    if origin is dict:
+        k_tp, v_tp = get_args(tp)
+        if not isinstance(value, dict):
+            return {}
+        return {_coerce_value(k_tp, k): _coerce_value(v_tp, v) for k, v in value.items()}
+    if tp is int and value == "":
+        return 0
+    if tp in (str, int, bool, float):
+        return tp(value)
+    return value
+
+
+def _dataclass_from_dict[T](cls: type[T], data: dict[str, Any]) -> T:
+    hints = _cached_hints(cls)
+    kwargs: dict[str, Any] = {}
+    for f in fields(cls):  # type: ignore[arg-type]
+        raw = data.get(f.name)
+        if raw is not None:
+            kwargs[f.name] = _coerce_value(hints[f.name], raw)
+        elif f.default is not MISSING:
+            kwargs[f.name] = f.default
+        elif f.default_factory is not MISSING:
+            kwargs[f.name] = f.default_factory()
+        else:
+            raise KeyError(f.name)
+    return cls(**kwargs)
+
+
+class _DictModel:
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Self:
+        return _dataclass_from_dict(cls, data)
+
+
 @dataclass(slots=True)
-class GitSignals:
+class GitSignals(_DictModel):
     """Rolling 90-day Git churn, bus-factor, and temporal co-change signals for a file."""
 
     churn_90d: int = 0
@@ -30,245 +82,137 @@ class GitSignals:
     def from_dict(cls, data: dict[str, Any] | None) -> GitSignals:
         if not isinstance(data, dict):
             return cls()
-        return cls(
-            churn_90d=int(data.get("churn_90d") or 0),
-            bugfix_commits_90d=int(data.get("bugfix_commits_90d") or 0),
-            distinct_authors_90d=int(data.get("distinct_authors_90d") or 0),
-            cochange_files=[str(x) for x in (data.get("cochange_files") or [])],
-        )
+        return _dataclass_from_dict(cls, data)
 
 
 @dataclass(slots=True)
-class SymbolNode:
+class SymbolNode(_DictModel):
     """Tree-sitter extracted symbol definition inside a repository file."""
 
     id: str
     file_path: str
     name: str
     kind: str
-    exported: bool
-    start_line: int
-    end_line: int
-    complexity: int = 1
+    exported: bool = False
+    start_line: int = 1
+    end_line: int = 1
     signature: str = ""
     doc: str = ""
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SymbolNode:
-        return cls(
-            id=str(data["id"]),
-            file_path=str(data["file_path"]),
-            name=str(data["name"]),
-            kind=str(data["kind"]),
-            exported=bool(data.get("exported", False)),
-            start_line=int(data.get("start_line", 1)),
-            end_line=int(data.get("end_line", 1)),
-            complexity=int(data.get("complexity", 1)),
-            signature=str(data.get("signature", "")),
-            doc=str(data.get("doc", "")),
-        )
-
 
 @dataclass(slots=True)
-class CallEdge:
+class CallEdge(_DictModel):
     """Directed dependency edge connecting symbols or files across the repository."""
 
-    source_symbol: str
-    target_symbol: str
     source_file: str
     target_file: str
-    kind: str
+    source_symbol: str = ""
+    target_symbol: str = ""
+    kind: str = "call"
     line: int = 0
     label: str = ""
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> CallEdge:
-        return cls(
-            source_symbol=str(data.get("source_symbol", "")),
-            target_symbol=str(data.get("target_symbol", "")),
-            source_file=str(data["source_file"]),
-            target_file=str(data["target_file"]),
-            kind=str(data.get("kind", "call")),
-            line=int(data.get("line", 0)),
-            label=str(data.get("label", "")),
-        )
-
 
 @dataclass(slots=True)
-class CodeWindow:
+class CodeWindow(_DictModel):
     """Focused, non-sensitive code excerpt with spotlighted symbol line range."""
 
     file_path: str
-    language: str
-    start_line: int
-    end_line: int
-    highlight_start: int
-    highlight_end: int
-    code: str
+    language: str = "other"
+    start_line: int = 1
+    end_line: int = 1
+    highlight_start: int = 1
+    highlight_end: int = 1
+    code: str = ""
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> CodeWindow | None:
+    def from_dict(cls, data: dict[str, Any] | None) -> CodeWindow | None:  # type: ignore[override]
         if not isinstance(data, dict):
             return None
-        return cls(
-            file_path=str(data["file_path"]),
-            language=str(data.get("language", "other")),
-            start_line=int(data.get("start_line", 1)),
-            end_line=int(data.get("end_line", 1)),
-            highlight_start=int(data.get("highlight_start", 1)),
-            highlight_end=int(data.get("highlight_end", 1)),
-            code=str(data.get("code", "")),
-        )
+        return _dataclass_from_dict(cls, data)
 
 
 @dataclass(slots=True)
-class LocalStop:
+class LocalStop(_DictModel):
     """Expandable helper, data model, callee, or linked test nested under an Express station."""
 
-    symbol_id: str
     file_path: str
     name: str
-    kind: str
-    relation: str
-    start_line: int
-    end_line: int
-    summary: str
+    symbol_id: str = ""
+    kind: str = "fn"
+    relation: str = "helper"
+    start_line: int = 1
+    end_line: int = 1
+    summary: str = ""
     snippet: CodeWindow | None = None
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> LocalStop:
-        return cls(
-            symbol_id=str(data.get("symbol_id", "")),
-            file_path=str(data["file_path"]),
-            name=str(data["name"]),
-            kind=str(data.get("kind", "fn")),
-            relation=str(data.get("relation", "helper")),
-            start_line=int(data.get("start_line", 1)),
-            end_line=int(data.get("end_line", 1)),
-            summary=str(data.get("summary", "")),
-            snippet=CodeWindow.from_dict(data.get("snippet")),
-        )
 
 
 @dataclass(slots=True)
-class StationStop:
+class StationStop(_DictModel):
     """One Express station along a Transit Line, sharing `id` across intersecting lines."""
 
     id: str
-    step_index: int
-    title: str
     file_path: str
-    symbol_id: str | None
-    symbol_name: str
-    start_line: int
-    end_line: int
-    role: str
-    input_summary: str
-    transform_summary: str
-    output_summary: str
-    narrative: str
+    step_index: int = 0
+    title: str = ""
+    symbol_id: str | None = None
+    symbol_name: str = ""
+    start_line: int = 1
+    end_line: int = 1
+    role: str = "service"
+    input_summary: str = ""
+    transform_summary: str = ""
+    output_summary: str = ""
+    narrative: str = ""
     edge_to_next: str | None = None
     local_stops: list[LocalStop] = field(default_factory=list)
     snippet: CodeWindow | None = None
     git_signals: GitSignals = field(default_factory=GitSignals)
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> StationStop:
-        return cls(
-            id=str(data["id"]),
-            step_index=int(data.get("step_index", 0)),
-            title=str(data.get("title", "")),
-            file_path=str(data["file_path"]),
-            symbol_id=(str(data["symbol_id"]) if data.get("symbol_id") is not None else None),
-            symbol_name=str(data.get("symbol_name", "")),
-            start_line=int(data.get("start_line", 1)),
-            end_line=int(data.get("end_line", 1)),
-            role=str(data.get("role", "service")),
-            input_summary=str(data.get("input_summary", "")),
-            transform_summary=str(data.get("transform_summary", "")),
-            output_summary=str(data.get("output_summary", "")),
-            narrative=str(data.get("narrative", "")),
-            edge_to_next=(
-                str(data["edge_to_next"]) if data.get("edge_to_next") is not None else None
-            ),
-            local_stops=[LocalStop.from_dict(ls) for ls in (data.get("local_stops") or [])],
-            snippet=CodeWindow.from_dict(data.get("snippet")),
-            git_signals=GitSignals.from_dict(data.get("git_signals")),
-        )
-
 
 @dataclass(slots=True)
-class TransitLine:
+class TransitLine(_DictModel):
     """One core user journey or data pipeline synthesized for codebase onboarding."""
 
     id: str
     name: str
-    code: str
-    color: str
-    summary: str
-    trigger: str
+    code: str = "L1"
+    color: str = LINE_PALETTE[0]
+    summary: str = ""
+    trigger: str = ""
     stops: list[StationStop] = field(default_factory=list)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> TransitLine:
-        return cls(
-            id=str(data["id"]),
-            name=str(data["name"]),
-            code=str(data.get("code", "L1")),
-            color=str(data.get("color", LINE_PALETTE[0])),
-            summary=str(data.get("summary", "")),
-            trigger=str(data.get("trigger", "")),
-            stops=[StationStop.from_dict(st) for st in (data.get("stops") or [])],
-        )
 
 
 @dataclass(slots=True)
-class FileEntry:
-    """Indexed repository file entry for the Station Yard / File Index and graph BFS."""
+class FileEntry(_DictModel):
+    """Indexed repository file entry for the File Index and graph BFS."""
 
     file_path: str
-    language: str
-    sloc: int
-    symbol_count: int
-    is_test: bool
-    summary: str
+    language: str = "other"
+    sloc: int = 0
+    symbol_count: int = 0
+    is_test: bool = False
+    summary: str = ""
     line_ids: list[str] = field(default_factory=list)
     imports: list[str] = field(default_factory=list)
     imported_by: list[str] = field(default_factory=list)
     git_signals: GitSignals = field(default_factory=GitSignals)
     symbols: list[SymbolNode] = field(default_factory=list)
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> FileEntry:
-        return cls(
-            file_path=str(data["file_path"]),
-            language=str(data.get("language", "other")),
-            sloc=int(data.get("sloc", 0)),
-            symbol_count=int(data.get("symbol_count", 0)),
-            is_test=bool(data.get("is_test", False)),
-            summary=str(data.get("summary", "")),
-            line_ids=[str(x) for x in (data.get("line_ids") or [])],
-            imports=[str(x) for x in (data.get("imports") or [])],
-            imported_by=[str(x) for x in (data.get("imported_by") or [])],
-            git_signals=GitSignals.from_dict(data.get("git_signals")),
-            symbols=[SymbolNode.from_dict(sym) for sym in (data.get("symbols") or [])],
-        )
-
 
 @dataclass(slots=True)
-class RepoSummary:
-    """Catalog metadata and high-level architecture summary for an analyzed repository."""
+class RepoSummary(_DictModel):
+    """Catalog metadata and high-level summary for an analyzed repository."""
 
     owner: str
     repo: str
-    name: str
-    source: str
-    commit_sha: str
-    committed_at: str
-    analyzed_at: str
-    repo_kind: str
-    overview: str
-    architecture_summary: str = ""
+    name: str = ""
+    source: str = ""
+    commit_sha: str = "HEAD"
+    committed_at: str = ""
+    analyzed_at: str = ""
+    repo_kind: str = "library"
+    overview: str = ""
     total_files: int = 0
     total_sloc: int = 0
     line_count: int = 0
@@ -280,57 +224,24 @@ class RepoSummary:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RepoSummary:
-        raw_langs = data.get("language_breakdown") or {}
-        return cls(
-            owner=str(data["owner"]),
-            repo=str(data["repo"]),
-            name=str(data.get("name", data["repo"])),
-            source=str(data.get("source", "")),
-            commit_sha=str(data.get("commit_sha", "HEAD")),
-            committed_at=str(data.get("committed_at", "")),
-            analyzed_at=str(data.get("analyzed_at", "")),
-            repo_kind=str(data.get("repo_kind", "library")),
-            overview=str(data.get("overview", "")),
-            architecture_summary=str(data.get("architecture_summary", "")),
-            total_files=int(data.get("total_files", 0)),
-            total_sloc=int(data.get("total_sloc", 0)),
-            line_count=int(data.get("line_count", 0)),
-            station_count=int(data.get("station_count", 0)),
-            language_breakdown={str(k): int(v) for k, v in raw_langs.items()},
-        )
+        summary = _dataclass_from_dict(cls, data)
+        if "name" not in data:
+            summary.name = summary.repo
+        return summary
 
 
 @dataclass(slots=True)
-class TransitBundle:
+class TransitBundle(_DictModel):
     """Complete HEAD transit map, call graph, and file index bundle for a repository."""
 
-    schema_version: int
     repo: RepoSummary
-    lines: list[TransitLine]
-    files: list[FileEntry]
-    edges: list[CallEdge]
+    schema_version: int = TRANSIT_SCHEMA_VERSION
+    lines: list[TransitLine] = field(default_factory=list)
+    files: list[FileEntry] = field(default_factory=list)
+    edges: list[CallEdge] = field(default_factory=list)
     llm_source: str = "ast"
     llm_model: str | None = None
     bundled_sources: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> TransitBundle:
-        raw_sources = data.get("bundled_sources")
-        bundled_sources = (
-            {str(k): str(v) for k, v in raw_sources.items()}
-            if isinstance(raw_sources, dict)
-            else None
-        )
-        return cls(
-            schema_version=int(data.get("schema_version", TRANSIT_SCHEMA_VERSION)),
-            repo=RepoSummary.from_dict(data["repo"]),
-            lines=[TransitLine.from_dict(ln) for ln in (data.get("lines") or [])],
-            files=[FileEntry.from_dict(fe) for fe in (data.get("files") or [])],
-            edges=[CallEdge.from_dict(ed) for ed in (data.get("edges") or [])],
-            llm_source=str(data.get("llm_source", "ast")),
-            llm_model=(str(data["llm_model"]) if data.get("llm_model") is not None else None),
-            bundled_sources=bundled_sources,
-        )

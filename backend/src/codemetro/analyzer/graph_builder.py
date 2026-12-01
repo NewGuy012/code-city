@@ -492,7 +492,6 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
                 exported=s.exported,
                 start_line=s.start_line,
                 end_line=s.end_line,
-                complexity=s.complexity,
                 signature=s.signature,
                 doc=s.doc,
             )

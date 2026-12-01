@@ -67,31 +67,18 @@ def _baseline_overview(
     repo_slug: str,
     repo_kind: str,
     docs_ctx: RepoDocsContext,
-    lines: list[TransitLine],
     lang_counts: dict[str, int],
-) -> tuple[str, str]:
+) -> str:
+    if docs_ctx.overview:
+        return docs_ctx.overview[:420]
     top_langs = ", ".join(
         f"{lang} ({cnt})" for lang, cnt in sorted(lang_counts.items(), key=lambda x: -x[1])[:4]
     )
-    if docs_ctx.overview:
-        overview = docs_ctx.overview
-    else:
-        overview = (
-            f"{docs_ctx.title or repo_slug} is a {repo_kind.replace('_', ' ')} codebase "
-            f"across {top_langs or 'multiple modules'}."
-        )
-
-    if lines:
-        line_names = ", ".join(f"{ln.code} ({ln.name})" for ln in lines[:4])
-        arch_summary = (
-            f"Organized around {len(lines)} core Transit Lines: {line_names}. "
-            f"Inspect any line to walk the code step-by-step."
-        )
-    else:
-        arch_summary = (
-            f"Indexed {sum(lang_counts.values())} source files across {top_langs or 'the repo'}."
-        )
-    return overview[:420], arch_summary[:380]
+    overview = (
+        f"{docs_ctx.title or repo_slug} is a {repo_kind.replace('_', ' ')} codebase "
+        f"across {top_langs or 'multiple modules'}."
+    )
+    return overview[:420]
 
 
 def _build_file_entries(
@@ -170,19 +157,16 @@ def analyze_repository(
     lines = synthesize_journeys(ast_files, graph, sources_by_file, git_signals, docs_ctx)
 
     lang_counts = dict(Counter(info.language for info in ast_files.values()))
-    overview, arch_summary = _baseline_overview(
-        full_slug, graph.repo_kind, docs_ctx, lines, lang_counts
-    )
+    overview = _baseline_overview(full_slug, graph.repo_kind, docs_ctx, lang_counts)
 
     llm_source = "ast"
     llm_model: str | None = None
     if llm_mode != "off" and lines:
         _emit(on_progress, "llm", "Enriching walkthrough narratives (cached/optional LLM)...", 88.0)
         cache = LlmSummaryCache(repo_store.data_dir / "llm_cache.sqlite")
-        overview, arch_summary, llm_source, llm_model = enrich_journeys_with_llm(
+        overview, llm_source, llm_model = enrich_journeys_with_llm(
             repo_slug=full_slug,
             overview=overview,
-            arch_summary=arch_summary,
             lines=lines,
             docs_ctx=docs_ctx,
             cache=cache,
@@ -201,7 +185,6 @@ def analyze_repository(
         analyzed_at=datetime.now(UTC).isoformat(),
         repo_kind=graph.repo_kind,
         overview=overview,
-        architecture_summary=arch_summary,
         total_files=len(file_entries),
         total_sloc=sum(info.sloc for info in ast_files.values()),
         line_count=len(lines),

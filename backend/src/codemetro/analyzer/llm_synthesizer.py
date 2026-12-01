@@ -414,13 +414,11 @@ def _invoke_ordered_llm(
 
 def _apply_journey_payload(
     overview: str,
-    arch_summary: str,
     lines: list[TransitLine],
     payload: dict[str, Any],
-) -> tuple[str, str, str, str | None]:
+) -> str:
     """Validate and apply grounded LLM narrative updates without altering AST anchors."""
     new_overview = _cap(str(payload.get("overview") or ""), 420)
-    new_arch = _cap(str(payload.get("architecture_summary") or ""), 380)
 
     raw_lines = payload.get("lines")
     line_updates = raw_lines if isinstance(raw_lines, dict) else {}
@@ -474,26 +472,20 @@ def _apply_journey_payload(
             if len(st_narr) >= 16:
                 stop.narrative = st_narr
 
-    return (
-        new_overview if len(new_overview) >= 24 else overview,
-        new_arch if len(new_arch) >= 20 else arch_summary,
-        "ast",
-        None,
-    )
+    return new_overview if len(new_overview) >= 24 else overview
 
 
 def enrich_journeys_with_llm(
     *,
     repo_slug: str,
     overview: str,
-    arch_summary: str,
     lines: list[TransitLine],
     docs_ctx: RepoDocsContext,
     cache: LlmSummaryCache | None = None,
-) -> tuple[str, str, str, str | None]:
+) -> tuple[str, str, str | None]:
     """Enrich repo overview and Transit Line stop narratives using 1 grounded LLM JSON call."""
     if _env_provider_mode() == "off" or not lines:
-        return overview, arch_summary, "ast", None
+        return overview, "ast", None
 
     has_sensitive = any(is_sensitive_file(st.file_path) for ln in lines for st in ln.stops)
     allow_cloud = not has_sensitive
@@ -532,8 +524,8 @@ def enrich_journeys_with_llm(
             )
             hit = cache.get(ck)
             if hit is not None:
-                ov, ar, _, _ = _apply_journey_payload(overview, arch_summary, lines, hit[2])
-                return ov, ar, hit[0], hit[1]
+                ov = _apply_journey_payload(overview, lines, hit[2])
+                return ov, hit[0], hit[1]
 
     system_prompt = (
         "You write crisp codebase onboarding walkthroughs for engineers using CodeMetro. "
@@ -544,7 +536,6 @@ def enrich_journeys_with_llm(
         "repository": repo_slug,
         "readme_excerpt": docs_ctx.readme_excerpt[:1200],
         "baseline_overview": overview,
-        "baseline_architecture": arch_summary,
         "transit_lines": [
             {
                 "id": ln.id,
@@ -574,7 +565,6 @@ def enrich_journeys_with_llm(
         ],
         "required_json_schema": {
             "overview": "2-3 concise sentences summarizing what this codebase does",
-            "architecture_summary": "2 sentences explaining how the Transit Lines fit together",
             "lines": {
                 "<line.id>": {
                     "name": "Short human-friendly line name (<= 56 chars)",
@@ -602,9 +592,9 @@ def enrich_journeys_with_llm(
                 "journeys", content_hash, context_hash, preferred_providers=pref
             )
             if any_hit is not None:
-                ov, ar, _, _ = _apply_journey_payload(overview, arch_summary, lines, any_hit[2])
-                return ov, ar, any_hit[0], any_hit[1]
-        return overview, arch_summary, "ast", None
+                ov = _apply_journey_payload(overview, lines, any_hit[2])
+                return ov, any_hit[0], any_hit[1]
+        return overview, "ast", None
 
     prov, model, llm_json = result
     if cache is not None:
@@ -627,5 +617,5 @@ def enrich_journeys_with_llm(
             payload=llm_json,
         )
 
-    ov, ar, _, _ = _apply_journey_payload(overview, arch_summary, lines, llm_json)
-    return ov, ar, prov, model
+    ov = _apply_journey_payload(overview, lines, llm_json)
+    return ov, prov, model

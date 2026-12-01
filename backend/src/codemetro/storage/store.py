@@ -7,8 +7,8 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Any
 
+from codemetro.fs_utils import atomic_write_json
 from codemetro.models import RepoSummary, TransitBundle
 
 
@@ -59,14 +59,6 @@ def infer_owner_repo(
     )
 
 
-def _atomic_write_json(dest: Path, payload: Any) -> Path:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, dest)
-    return dest
-
-
 class RepoStore:
     """Persists HEAD `TransitBundle` JSON files and a fast `RepoSummary` catalog index."""
 
@@ -91,7 +83,7 @@ class RepoStore:
         """Atomically persist `bundle` and update `.codemetro/index.json`."""
         with self._lock:
             dest = self.bundle_path(bundle.repo.owner, bundle.repo.repo)
-            _atomic_write_json(dest, bundle.to_dict())
+            atomic_write_json(dest, bundle.to_dict())
 
             existing = [
                 item
@@ -100,7 +92,7 @@ class RepoStore:
             ]
             existing.append(bundle.repo)
             existing.sort(key=lambda r: (r.analyzed_at, r.owner, r.repo), reverse=True)
-            _atomic_write_json(self.index_path, [item.to_dict() for item in existing])
+            atomic_write_json(self.index_path, [item.to_dict() for item in existing])
             return dest
 
     def load_bundle(self, owner: str, repo: str) -> TransitBundle | None:
@@ -162,5 +154,5 @@ class RepoStore:
             except Exception:
                 continue
         items.sort(key=lambda r: (r.analyzed_at, r.owner, r.repo), reverse=True)
-        _atomic_write_json(self.index_path, [item.to_dict() for item in items])
+        atomic_write_json(self.index_path, [item.to_dict() for item in items])
         return items

@@ -275,7 +275,6 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
                             "content": json.dumps(
                                 {
                                     "overview": "Demo API serves item lists cleanly.",
-                                    "architecture_summary": "Routes HTTP traffic through line_1.",
                                     "lines": {
                                         "line_1": {
                                             "name": "Items Endpoint Express",
@@ -307,10 +306,9 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
     monkeypatch.setattr(llm_synthesizer, "_http_json", fake_openai_compat)
     llm_synthesizer.reset_probe_cache()
 
-    ov, _, prov, model = llm_synthesizer.enrich_journeys_with_llm(
+    ov, prov, model = llm_synthesizer.enrich_journeys_with_llm(
         repo_slug="acme/demo",
         overview="Baseline",
-        arch_summary="Baseline arch",
         lines=[line],
         docs_ctx=docs_ctx,
         cache=cache,
@@ -324,10 +322,9 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
     # Cache hit skips chat completion calls
     calls.clear()
     line.name = "Reset"
-    _, _, prov2, _ = llm_synthesizer.enrich_journeys_with_llm(
+    _, prov2, _ = llm_synthesizer.enrich_journeys_with_llm(
         repo_slug="acme/demo",
         overview="Baseline",
-        arch_summary="Baseline arch",
         lines=[line],
         docs_ctx=docs_ctx,
         cache=cache,
@@ -374,10 +371,9 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
 
     monkeypatch.setattr(llm_synthesizer, "_http_json", fake_gemini_hallucinated)
     llm_synthesizer.reset_probe_cache()
-    _, _, prov3, _ = llm_synthesizer.enrich_journeys_with_llm(
+    _, prov3, _ = llm_synthesizer.enrich_journeys_with_llm(
         repo_slug="acme/demo",
         overview="Baseline",
-        arch_summary="Baseline arch",
         lines=[line],
         docs_ctx=docs_ctx,
         cache=None,
