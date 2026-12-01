@@ -1,293 +1,222 @@
-"""End-to-end two-pass polyglot repository analyzer writing concurrently over Quack."""
+"""Single-pass HEAD repository analysis pipeline outputting a `TransitBundle`."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import nullcontext, suppress
-from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from codecity.analyzer.briefing import build_city_briefing
-from codecity.analyzer.git_history import KeyframeSpec, parse_git_history, resolve_git_repo
-from codecity.analyzer.layout import compute_stable_city_layout
-from codecity.analyzer.llm_summarizer import (
-    enhance_building_description_with_llm,
-    enhance_city_briefing_with_llm,
-)
-from codecity.analyzer.plugins import run_all_plugins
-from codecity.analyzer.plugins.base import safe_read_text
-from codecity.analyzer.role_classifier import build_snapshot_metrics, hint_zone_for_path
+from codecity.analyzer.git_history import parse_head_git_signals, resolve_git_repo
+from codecity.analyzer.graph_builder import CodeGraph, build_code_graph
+from codecity.analyzer.journey_synthesizer import synthesize_journeys
+from codecity.analyzer.llm_synthesizer import enrich_journeys_with_llm
 from codecity.analyzer.semantic import (
     RepoDocsContext,
-    enrich_head_districts,
-    enrich_head_file_descriptions,
     extract_repo_docs_context,
+    match_doc_for_file,
 )
-from codecity.analyzer.treesitter_core import detect_language, scan_worktree_ast
-from codecity.analyzer.worktree import WorktreeManager, list_keyframe_file_sizes
-from codecity.models import BuildingDescription, FileMetric, RepoRef
-from codecity.storage.lakehouse import LakehouseManager, infer_owner_repo
-from codecity.storage.llm_cache import LlmSummaryCache, hash_text
-from codecity.storage.quack_server import QuackServerManager
+from codecity.analyzer.treesitter_core import AstFileInfo, scan_worktree_ast
+from codecity.fs_utils import is_sensitive_file, safe_read_text
+from codecity.models import (
+    TRANSIT_SCHEMA_VERSION,
+    FileEntry,
+    GitSignals,
+    RepoSummary,
+    TransitBundle,
+    TransitLine,
+)
+from codecity.storage.llm_cache import LlmSummaryCache
+from codecity.storage.store import RepoStore, infer_owner_repo
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 
 
-@dataclass
-class AnalyzeSummary:
-    """Result returned after completing a full repository analysis run."""
-
-    repo: RepoRef
-    snapshots_written: int
-    total_files_latest: int
-
-
-def _apply_head_llm_file_summaries(
-    file_metrics: list[FileMetric],
-    head_sources: dict[str, str],
-    *,
-    repo_slug: str,
-    docs_ctx: RepoDocsContext,
-    llm_mode: str,
-    cache: LlmSummaryCache,
+def _emit(
+    cb: ProgressCallback | None,
+    stage: str,
+    message: str,
+    percent: float,
 ) -> None:
-    if llm_mode == "off" or not file_metrics:
-        return
+    if cb is not None:
+        cb({"stage": stage, "message": message, "percent": round(percent, 1)})
 
-    overview_ctx = docs_ctx.overview[:300]
-    if llm_mode != "head":
-        # Zero-latency cache hydration for unchanged files already summarized previously
-        for fm in file_metrics:
-            src = head_sources.get(fm.file_path)
-            raw_desc = fm.role_signals.get("description")
-            if not src or not isinstance(raw_desc, dict):
-                continue
-            desc = BuildingDescription.model_validate(raw_desc)
-            chash = hash_text(src[:12000])
-            xhash = hash_text(overview_ctx + (desc.readme_context or ""))
-            hit = cache.get_any_for_content("file", chash, xhash)
-            if hit is not None:
-                from codecity.analyzer.llm_summarizer import _apply_file_llm_payload
 
-                fm.role_signals["description"] = _apply_file_llm_payload(
-                    desc, hit[0], hit[1], hit[2]
-                ).model_dump(mode="json")
-        return
+def _deterministic_file_summary(
+    rel_path: str,
+    info: AstFileInfo,
+    docs_ctx: RepoDocsContext,
+) -> str:
+    if info.module_doc:
+        return info.module_doc
+    doc_match = match_doc_for_file(docs_ctx, rel_path)
+    if doc_match:
+        return doc_match
+    if info.endpoints:
+        return f"Defines endpoints: {', '.join(info.endpoints[:3])}."
+    if info.symbols:
+        names = ", ".join(s.name for s in info.symbols[:4])
+        return f"{info.language.title()} module defining {names}."
+    if info.signals.get("is_test"):
+        return f"Test suite for {Path(rel_path).stem}."
+    return f"{info.language.title()} source file ({info.sloc} SLOC)."
 
-    # `--llm head`: eagerly summarize prioritized non-trivial HEAD files
-    candidates = [
-        fm
-        for fm in file_metrics
-        if fm.sloc >= 8
-        and fm.file_path in head_sources
-        and isinstance(fm.role_signals.get("description"), dict)
-    ]
-    candidates.sort(
-        key=lambda f: (
-            int(f.condition_flags.get("fan_in", 0) or 0) * 10 + min(f.sloc, 400),
-            -f.type_or_doc_ratio,
-        ),
-        reverse=True,
+
+def _baseline_overview(
+    repo_slug: str,
+    repo_kind: str,
+    docs_ctx: RepoDocsContext,
+    lines: list[TransitLine],
+    lang_counts: dict[str, int],
+) -> tuple[str, str]:
+    top_langs = ", ".join(
+        f"{lang} ({cnt})" for lang, cnt in sorted(lang_counts.items(), key=lambda x: -x[1])[:4]
     )
-    targets = candidates[:60]
-
-    def _summarize(fm: FileMetric) -> tuple[FileMetric, BuildingDescription]:
-        desc = BuildingDescription.model_validate(fm.role_signals["description"])
-        updated = enhance_building_description_with_llm(
-            desc,
-            file_path=fm.file_path,
-            source_text=head_sources[fm.file_path],
-            repo_name=repo_slug,
-            docs_ctx=docs_ctx,
-            repo_slug=repo_slug,
-            cache=cache,
+    if docs_ctx.overview:
+        overview = docs_ctx.overview
+    else:
+        overview = (
+            f"{docs_ctx.title or repo_slug} is a {repo_kind.replace('_', ' ')} codebase "
+            f"across {top_langs or 'multiple modules'}."
         )
-        return fm, updated
 
-    with ThreadPoolExecutor(max_workers=2) as llm_pool:
-        for fm, updated in llm_pool.map(_summarize, targets):
-            fm.role_signals["description"] = updated.model_dump(mode="json")
+    if lines:
+        line_names = ", ".join(f"{ln.code} ({ln.name})" for ln in lines[:4])
+        arch_summary = (
+            f"Organized around {len(lines)} core Transit Lines: {line_names}. "
+            f"Inspect any line to walk the code step-by-step."
+        )
+    else:
+        arch_summary = (
+            f"Indexed {sum(lang_counts.values())} source files across {top_langs or 'the repo'}."
+        )
+    return overview[:420], arch_summary[:380]
+
+
+def _build_file_entries(
+    ast_files: dict[str, AstFileInfo],
+    graph: CodeGraph,
+    lines: list[TransitLine],
+    git_signals: dict[str, GitSignals],
+    docs_ctx: RepoDocsContext,
+) -> list[FileEntry]:
+    file_line_ids: dict[str, list[str]] = {}
+    for ln in lines:
+        for st in ln.stops:
+            bucket = file_line_ids.setdefault(st.file_path, [])
+            if ln.id not in bucket:
+                bucket.append(ln.id)
+
+    entries: list[FileEntry] = []
+    for rel, info in sorted(ast_files.items()):
+        entries.append(
+            FileEntry(
+                file_path=rel,
+                language=info.language,
+                sloc=info.sloc,
+                symbol_count=info.symbol_count,
+                is_test=bool(info.signals.get("is_test")),
+                summary=_deterministic_file_summary(rel, info, docs_ctx),
+                line_ids=file_line_ids.get(rel, []),
+                imports=graph.imports_by_file.get(rel, []),
+                imported_by=graph.imported_by_file.get(rel, []),
+                git_signals=git_signals.get(rel, GitSignals()),
+                symbols=graph.symbols_by_file.get(rel, []),
+            )
+        )
+    return entries
 
 
 def analyze_repository(
     source: str,
     *,
-    lakehouse: LakehouseManager | None = None,
-    quack_server: QuackServerManager | None = None,
+    store: RepoStore | None = None,
     owner: str | None = None,
     repo: str | None = None,
-    max_keyframes: int = 16,
-    workers: int = 4,
     semantic: bool = True,
     llm_mode: str = "auto",
     on_progress: ProgressCallback | None = None,
-) -> AnalyzeSummary:
-    """Run Pass 1 (Git history) and Pass 2 (parallel worktrees -> Quack -> DuckLake)."""
-    lake = lakehouse or LakehouseManager()
-    resolved_owner, resolved_repo = infer_owner_repo(source, owner=owner, repo=repo)
-    repo_slug = f"{resolved_owner}/{resolved_repo}"
-    llm_cache = LlmSummaryCache(lake.data_dir / "llm_cache.sqlite")
+) -> TransitBundle:
+    """Analyze HEAD of a local or remote Git repo and persist its `TransitBundle` JSON."""
+    repo_store = store or RepoStore()
+    owner_slug, repo_slug = infer_owner_repo(source, owner=owner, repo=repo)
+    full_slug = f"{owner_slug}/{repo_slug}"
 
-    def emit(stage: str, message: str, percent: float, **extra: Any) -> None:
-        if on_progress is not None:
-            on_progress(
-                {
-                    "stage": stage,
-                    "message": message,
-                    "percent": round(percent, 1),
-                    "owner": resolved_owner,
-                    "repo": resolved_repo,
-                    **extra,
-                }
-            )
+    _emit(on_progress, "resolve", f"Resolving repository {source}...", 5.0)
+    repo_path = resolve_git_repo(source, repo_store.data_dir / "clones")
 
-    emit("resolve", f"Resolving repository `{source}`...", 5.0)
-    repo_path = resolve_git_repo(source, lake.data_dir / "clones")
-
-    emit("git_history", "Pass 1: Streaming `git log --numstat` history...", 15.0)
-    history = parse_git_history(repo_path, max_keyframes=max_keyframes)
-    if not history.keyframes:
-        raise ValueError(f"Repository has no commits: {repo_path}")
-
-    emit(
-        "layout",
-        f"Building stable SimCity grid across {len(history.keyframes)} keyframes...",
-        25.0,
-        total_keyframes=len(history.keyframes),
+    _emit(on_progress, "ast_scan", "Scanning HEAD AST & symbol signatures...", 22.0)
+    ast_files = scan_worktree_ast(repo_path)
+    docs_ctx = (
+        extract_repo_docs_context(repo_path) if semantic else RepoDocsContext(title=repo_slug)
     )
-    union_weights = list_keyframe_file_sizes(repo_path, history.keyframes)
-    zone_hints = {p: [hint_zone_for_path(p, detect_language(p)[0])] for p in union_weights}
-    file_layout, district_layout = compute_stable_city_layout(union_weights, zone_hints)
 
-    wt_mgr = WorktreeManager(repo_path)
-    total_kf = len(history.keyframes)
-    latest_files_count = 0
+    sources_by_file: dict[str, str] = {}
+    for rel in ast_files:
+        if is_sensitive_file(rel):
+            continue
+        txt = safe_read_text(repo_path, repo_path / rel)
+        if txt is not None:
+            sources_by_file[rel] = txt
 
-    server_ctx = nullcontext(quack_server) if quack_server is not None else QuackServerManager(lake)
-    with server_ctx as qsrv:
-        with qsrv.host_cursor() as con:
-            schema_path = lake.ensure_repo_schema(
-                con,
-                resolved_owner,
-                resolved_repo,
-                str(source),
-            )
-            lake.clear_repo_analysis_data(con, resolved_owner, resolved_repo)
+    _emit(on_progress, "git_signals", "Computing 90-day Git churn & co-change signals...", 40.0)
+    commit_sha, committed_at, git_signals = parse_head_git_signals(repo_path, set(ast_files.keys()))
 
-        def process_keyframe(kf: KeyframeSpec) -> tuple[int, int]:
-            is_head = kf.snapshot_idx == total_kf - 1
-            head_docs_ctx: RepoDocsContext | None = None
-            head_sources: dict[str, str] = {}
-            with wt_mgr.checkout(kf.commit_sha) as wt_dir:
-                ast_files = scan_worktree_ast(wt_dir)
-                plugin_res = run_all_plugins(wt_dir, kf.snapshot_idx, ast_files)
-                if is_head:
-                    head_docs_ctx = (
-                        extract_repo_docs_context(wt_dir)
-                        if semantic
-                        else RepoDocsContext(title=resolved_repo)
-                    )
-                    if llm_mode != "off":
-                        for rel_path in ast_files:
-                            txt = safe_read_text(wt_dir, wt_dir / rel_path)
-                            if txt:
-                                head_sources[rel_path] = txt[:12000]
+    _emit(on_progress, "call_graph", "Building call graph & cross-boundary HTTP seams...", 58.0)
+    graph = build_code_graph(repo_path, ast_files)
 
-            h_stats = history.stats_for_keyframe(kf)
-            cochanges = history.cochanges_for_keyframe(kf, set(ast_files.keys()))
-            snapshot, districts, file_metrics = build_snapshot_metrics(
-                kf,
-                ast_files,
-                plugin_res,
-                h_stats,
-                file_layout,
-                district_layout,
-            )
+    _emit(on_progress, "journeys", "Synthesizing Express Transit Lines & Local stops...", 74.0)
+    lines = synthesize_journeys(ast_files, graph, sources_by_file, git_signals, docs_ctx)
 
-            if is_head:
-                docs_ctx = head_docs_ctx or RepoDocsContext(title=resolved_repo)
-                if semantic:
-                    with suppress(Exception):
-                        enrich_head_districts(repo_path, districts, docs_ctx=docs_ctx)
-                        enrich_head_file_descriptions(docs_ctx, file_metrics)
-                with suppress(Exception):
-                    _apply_head_llm_file_summaries(
-                        file_metrics,
-                        head_sources,
-                        repo_slug=repo_slug,
-                        docs_ctx=docs_ctx,
-                        llm_mode=llm_mode,
-                        cache=llm_cache,
-                    )
-                briefing = build_city_briefing(
-                    repo_slug,
-                    docs_ctx,
-                    districts,
-                    file_metrics,
-                    plugin_res.imports,
-                    city_title=snapshot.city_archetype_title,
-                    health_grade=snapshot.health_grade,
-                )
-                if llm_mode != "off":
-                    with suppress(Exception):
-                        briefing = enhance_city_briefing_with_llm(
-                            briefing,
-                            docs_ctx,
-                            repo_slug=repo_slug,
-                            cache=llm_cache,
-                        )
-                snapshot.city_briefing = briefing
-
-            with qsrv.client_session(alias="remote") as client:
-                lake.write_snapshot_bundle(
-                    client,
-                    resolved_owner,
-                    resolved_repo,
-                    snapshot,
-                    districts,
-                    file_metrics,
-                    plugin_res.imports,
-                    cochanges,
-                    plugin_res.external_deps,
-                    plugin_res.diagnostics,
-                    catalog_prefix=f"remote.{lake.catalog_name}",
-                )
-            return kf.snapshot_idx, len(file_metrics)
-
-        max_workers = max(1, min(workers, total_kf))
-        completed = 0
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = {pool.submit(process_keyframe, kf): kf for kf in history.keyframes}
-            for fut in as_completed(futures):
-                snap_idx, file_cnt = fut.result()
-                completed += 1
-                if snap_idx == total_kf - 1:
-                    latest_files_count = file_cnt
-                pct = 28.0 + (completed / total_kf) * 68.0
-                emit(
-                    "keyframe",
-                    f"Analyzed keyframe {completed}/{total_kf} "
-                    f"(snapshot #{snap_idx}, {file_cnt} files)",
-                    pct,
-                    completed=completed,
-                    total_keyframes=total_kf,
-                )
-
-        with qsrv.host_cursor() as con:
-            matched = lake.get_repo(con, resolved_owner, resolved_repo) or RepoRef(
-                owner=resolved_owner,
-                repo=resolved_repo,
-                schema_path=schema_path,
-                repo_url_or_path=str(source),
-                latest_snapshot_idx=total_kf - 1,
-                total_snapshots=total_kf,
-                total_files=latest_files_count,
-            )
-
-    emit("done", f"City complete: {matched.latest_grade} · {matched.latest_title}", 100.0)
-    return AnalyzeSummary(
-        repo=matched,
-        snapshots_written=total_kf,
-        total_files_latest=latest_files_count,
+    lang_counts = dict(Counter(info.language for info in ast_files.values()))
+    overview, arch_summary = _baseline_overview(
+        full_slug, graph.repo_kind, docs_ctx, lines, lang_counts
     )
+
+    llm_source = "ast"
+    llm_model: str | None = None
+    if llm_mode != "off" and lines:
+        _emit(on_progress, "llm", "Enriching walkthrough narratives (cached/optional LLM)...", 88.0)
+        cache = LlmSummaryCache(repo_store.data_dir / "llm_cache.sqlite")
+        overview, arch_summary, llm_source, llm_model = enrich_journeys_with_llm(
+            repo_slug=full_slug,
+            overview=overview,
+            arch_summary=arch_summary,
+            lines=lines,
+            docs_ctx=docs_ctx,
+            cache=cache,
+        )
+
+    _emit(on_progress, "save", f"Saving TransitBundle for {full_slug}...", 96.0)
+    unique_stations = {st.id for ln in lines for st in ln.stops}
+    file_entries = _build_file_entries(ast_files, graph, lines, git_signals, docs_ctx)
+    summary = RepoSummary(
+        owner=owner_slug,
+        repo=repo_slug,
+        name=docs_ctx.title or repo_slug,
+        source=str(repo_path),
+        commit_sha=commit_sha,
+        committed_at=committed_at,
+        analyzed_at=datetime.now(UTC).isoformat(),
+        repo_kind=graph.repo_kind,
+        overview=overview,
+        architecture_summary=arch_summary,
+        total_files=len(file_entries),
+        total_sloc=sum(info.sloc for info in ast_files.values()),
+        line_count=len(lines),
+        station_count=len(unique_stations),
+        language_breakdown=lang_counts,
+    )
+    bundle = TransitBundle(
+        schema_version=TRANSIT_SCHEMA_VERSION,
+        repo=summary,
+        lines=lines,
+        files=file_entries,
+        edges=graph.edges,
+        llm_source=llm_source,
+        llm_model=llm_model,
+    )
+    repo_store.save_bundle(bundle)
+    _emit(on_progress, "completed", f"Completed {full_slug}", 100.0)
+    return bundle

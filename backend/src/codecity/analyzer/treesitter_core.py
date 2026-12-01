@@ -1,4 +1,4 @@
-"""Unified Tree-sitter AST, complexity, import, and structural lint extractor."""
+"""Unified Tree-sitter AST, symbol signature, call-site, import, and HTTP seam extractor."""
 
 from __future__ import annotations
 
@@ -18,70 +18,12 @@ import tree_sitter_rust
 import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser
 
-SKIP_DIRS = frozenset(
-    {
-        ".git",
-        "node_modules",
-        ".venv",
-        "venv",
-        "target",
-        "dist",
-        "build",
-        "__pycache__",
-        ".next",
-        ".turbo",
-        ".codecity",
-        ".pytest_cache",
-        ".ruff_cache",
-        "coverage",
-    }
+from codecity.fs_utils import (
+    MAX_ANALYZED_FILE_BYTES,
+    SKIP_DIRS,
+    SKIP_EXTENSIONS,
+    SKIP_FILENAMES,
 )
-
-SKIP_EXTENSIONS = frozenset(
-    {
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".webp",
-        ".ico",
-        ".svg",
-        ".woff",
-        ".woff2",
-        ".ttf",
-        ".eot",
-        ".wasm",
-        ".pdf",
-        ".zip",
-        ".tar",
-        ".gz",
-        ".parquet",
-        ".ducklake",
-        ".duckdb",
-        ".pyc",
-        ".so",
-        ".dylib",
-        ".dll",
-        ".exe",
-        ".bin",
-    }
-)
-
-SKIP_FILENAMES = frozenset(
-    {
-        "uv.lock",
-        "bun.lock",
-        "bun.lockb",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "Cargo.lock",
-        "go.sum",
-        "poetry.lock",
-    }
-)
-
-MAX_ANALYZED_FILE_BYTES = 512 * 1024
 
 _LANG_LOADERS = {
     "python": tree_sitter_python.language,
@@ -90,7 +32,6 @@ _LANG_LOADERS = {
     "rust": tree_sitter_rust.language,
     "go": tree_sitter_go.language,
 }
-
 
 _THREAD_PARSERS = threading.local()
 
@@ -138,20 +79,8 @@ EXT_TO_LANG: dict[str, tuple[str, str | None]] = {
 
 
 @dataclass(frozen=True)
-class StructuralDiagnostic:
-    """Language-agnostic AST structural lint finding (used especially for Go/Rust/TS fallback)."""
-
-    line: int
-    col: int
-    rule_code: str
-    category: str
-    message: str
-    fixable: bool = False
-
-
-@dataclass(frozen=True)
 class AstSymbolInfo:
-    """Extracted top-level or exported symbol summary from a source file."""
+    """Extracted top-level, exported, or method symbol summary from a source file."""
 
     name: str
     kind: str
@@ -161,11 +90,42 @@ class AstSymbolInfo:
     start_line: int = 1
     end_line: int = 1
     methods: tuple[str, ...] = ()
+    signature: str = ""
+
+
+@dataclass(frozen=True)
+class AstCallSite:
+    """Function, method, or JSX component invocation extracted inside a symbol span."""
+
+    caller_symbol: str
+    callee_name: str
+    qualifier: str
+    line: int
+
+
+@dataclass(frozen=True)
+class AstRouteHandler:
+    """HTTP route registration or handler extracted from source AST."""
+
+    method: str
+    path_pattern: str
+    symbol_name: str
+    line: int
+
+
+@dataclass(frozen=True)
+class AstHttpCall:
+    """Outbound HTTP request (`fetch`, `axios`, `EventSource`, `urllib`, `http.Get`, etc.)."""
+
+    method: str
+    path_pattern: str
+    caller_symbol: str
+    line: int
 
 
 @dataclass
 class AstFileInfo:
-    """Extracted polyglot structural metrics and hints for one repository file."""
+    """Extracted polyglot structural metrics, symbols, calls, and HTTP seams for one file."""
 
     file_path: str
     language: str
@@ -175,11 +135,13 @@ class AstFileInfo:
     type_or_doc_ratio: float
     raw_imports: list[str] = field(default_factory=list)
     signals: dict[str, Any] = field(default_factory=dict)
-    structural_diagnostics: list[StructuralDiagnostic] = field(default_factory=list)
     module_doc: str = ""
     symbols: list[AstSymbolInfo] = field(default_factory=list)
     endpoints: list[str] = field(default_factory=list)
     most_complex_symbol: tuple[str, int] | None = None
+    call_sites: list[AstCallSite] = field(default_factory=list)
+    route_handlers: list[AstRouteHandler] = field(default_factory=list)
+    http_calls: list[AstHttpCall] = field(default_factory=list)
 
 
 _FUNC_NODE_TYPES = frozenset(
@@ -269,8 +231,9 @@ _TYPED_NODE_TYPES = frozenset(
 _JSX_NODE_TYPES = frozenset({"jsx_element", "jsx_self_closing_element", "jsx_fragment"})
 
 _ROUTE_RE = re.compile(
-    r"@(app|router|bp|api)\.(get|post|put|delete|patch|route)\b|"
-    r"\.(get|post|put|delete|patch|use|route|HandleFunc|Handle)\(|"
+    r"@(?:app|router|bp|api|_route)\.(?:get|post|put|delete|patch|route)\b|"
+    r"@_?route\(|"
+    r"\.(?:get|post|put|delete|patch|use|route|HandleFunc|Handle)\(|"
     r"APIRouter|FastAPI|axum::Router|actix_web|http\.Handler",
     re.I,
 )
@@ -287,6 +250,27 @@ _AUTH_RE = re.compile(
 _CLI_RE = re.compile(
     r"\b(argparse|ArgumentParser|typer|click\.command|cobra\.Command|clap::Parser)\b"
 )
+
+_BOILERPLATE_COMMENT_RE = re.compile(
+    r"^(?:#!|SPDX-License-Identifier|Copyright\b|eslint-|prettier-ignore|@ts-|ruff:|"
+    r"type:\s*ignore|noqa\b|pylint:|fmt:\s*(?:off|on))",
+    re.I,
+)
+_HTTP_DECORATOR_RE = re.compile(
+    r"""(?:@(?:app|router|bp|api)|\b(?:app|router|api))\.(get|post|put|delete|patch|route)\(\s*["'`]([^"'`\n]{1,100})["'`]""",
+    re.I,
+)
+_CUSTOM_ROUTE_DEC_RE = re.compile(
+    r"""@_?route\(\s*["'](GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD|ROUTE)["']\s*,\s*["']([^"'\n]{1,100})["']""",
+    re.I,
+)
+_API_ROUTE_RE = re.compile(
+    r"""(?:@(?:app|router|api)|\b(?:app|router|api|mux))\.(?:api_route|HandleFunc|Handle)\(\s*["'`]([^"'`\n]{1,100})["'`]"""
+)
+_CLI_SUBCMD_RE = re.compile(
+    r"""(?:\.add_parser\(\s*["']([A-Za-z0-9_.:-]{1,40})["']|Use:\s*"([A-Za-z0-9_.:-]{1,40})")"""
+)
+_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "ROUTE"})
 
 
 def should_skip_path(rel_path: str) -> bool:
@@ -307,6 +291,26 @@ def detect_language(rel_path: str) -> tuple[str, str | None]:
     """Map a relative file path to `(display_language, treesitter_grammar_key)`."""
     suffix = Path(rel_path).suffix.lower()
     return EXT_TO_LANG.get(suffix, ("other", None))
+
+
+def normalize_http_path(raw: str) -> str:
+    """Normalize a concrete or templated URL path (`/api/repos/${owner}`) to `/api/repos/*`."""
+    cleaned = raw.strip().strip("\"'`")
+    if not cleaned:
+        return ""
+    if cleaned.startswith(("http://", "https://")):
+        # Keep only path when a full URL appears in test/client code
+        m = re.match(r"^https?://[^/]+(/.*)$", cleaned)
+        cleaned = m.group(1) if m else "/"
+    cleaned = cleaned.split("?", 1)[0].split("#", 1)[0]
+    cleaned = re.sub(r"\$\{[^}]+\}", "*", cleaned)
+    cleaned = re.sub(r"\{[^}]+\}", "*", cleaned)
+    cleaned = re.sub(r"<[^>]+>", "*", cleaned)
+    cleaned = re.sub(r"(?<=/)[:*][A-Za-z0-9_]+", "*", cleaned)
+    cleaned = re.sub(r"/+", "/", cleaned)
+    if len(cleaned) > 1:
+        cleaned = cleaned.rstrip("/")
+    return cleaned
 
 
 def _count_sloc_and_comments(text: str, lang: str) -> tuple[int, int]:
@@ -347,6 +351,40 @@ def _node_text(node: Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
+def _compact_sig(raw: str, *, limit: int = 90) -> str:
+    collapsed = re.sub(r"\s+", " ", raw).strip()
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 3].rstrip() + "..."
+
+
+def _extract_signature(func_node: Node, source_bytes: bytes, grammar_key: str) -> str:
+    """Extract compact parameter list + optional return type annotation."""
+    params_node = func_node.child_by_field_name("parameters")
+    if params_node is None and grammar_key == "go":
+        param_lists = [c for c in func_node.children if c.type == "parameter_list"]
+        if len(param_lists) >= 2:
+            params_node = param_lists[1]
+        elif param_lists:
+            params_node = param_lists[0]
+
+    params_txt = _node_text(params_node, source_bytes) if params_node is not None else "()"
+    ret_txt = ""
+    ret_node = func_node.child_by_field_name("return_type") or func_node.child_by_field_name(
+        "result"
+    )
+    if ret_node is not None:
+        raw_ret = _node_text(ret_node, source_bytes).strip()
+        if grammar_key in {"typescript", "tsx"}:
+            raw_ret = raw_ret.lstrip(":").strip()
+            ret_txt = f" => {raw_ret}" if raw_ret else ""
+        else:
+            raw_ret = raw_ret.lstrip("->").strip()
+            ret_txt = f" -> {raw_ret}" if raw_ret else ""
+
+    return _compact_sig(f"{params_txt}{ret_txt}")
+
+
 def _compute_function_complexity(func_node: Node, source_bytes: bytes) -> int:
     """Compute McCabe-inspired complexity inside a function AST subtree."""
     complexity = 1
@@ -355,7 +393,6 @@ def _compute_function_complexity(func_node: Node, source_bytes: bytes) -> int:
         node = stack.pop()
         ntype = node.type
         if ntype in _FUNC_NODE_TYPES and node is not func_node:
-            # Don't double-count nested closures into outer complexity
             continue
         if ntype in _BRANCH_NODE_TYPES:
             if ntype == "binary_expression":
@@ -418,10 +455,19 @@ def _collect_node_imports(
                 "",
             )
             mod_node = node.child_by_field_name("module_name")
-            if prefix:
-                imports.append(prefix)
-            elif mod_node is not None:
-                imports.append(_node_text(mod_node, source_bytes).strip())
+            base_mod = prefix or (_node_text(mod_node, source_bytes).strip() if mod_node else "")
+            if base_mod:
+                imports.append(base_mod)
+                # Also allow submodule resolution for `from pkg import submod`
+                for child in node.children:
+                    if child == mod_node or child.type == "relative_import":
+                        continue
+                    if child.type in {"dotted_name", "aliased_import"}:
+                        sub_node = child.child_by_field_name("name") or child
+                        sub_name = _node_text(sub_node, source_bytes).strip()
+                        if sub_name:
+                            sep = "" if base_mod.endswith(".") else "."
+                            imports.append(f"{base_mod}{sep}{sub_name}")
     elif grammar_key in {"typescript", "tsx"}:
         if ntype in {"import_statement", "export_statement"}:
             src_node = node.child_by_field_name("source")
@@ -458,22 +504,6 @@ def _collect_node_imports(
             raw = _node_text(path_node, source_bytes).strip().strip('"')
             if raw:
                 imports.append(raw)
-
-
-_BOILERPLATE_COMMENT_RE = re.compile(
-    r"^(?:#!|SPDX-License-Identifier|Copyright\b|eslint-|prettier-ignore|@ts-|ruff:|type:\s*ignore|noqa\b|pylint:|fmt:\s*(?:off|on))",
-    re.I,
-)
-_HTTP_DECORATOR_RE = re.compile(
-    r"""(?:@(?:app|router|bp|api)|\b(?:app|router|api))\.(get|post|put|delete|patch|route)\(\s*["'`]([^"'`\n]{1,80})["'`]""",
-    re.I,
-)
-_API_ROUTE_RE = re.compile(
-    r"""(?:@(?:app|router|api)|\b(?:app|router|api))\.(?:api_route|HandleFunc|Handle)\(\s*["'`]([^"'`\n]{1,80})["'`]"""
-)
-_CLI_SUBCMD_RE = re.compile(
-    r"""(?:\.add_parser\(\s*["']([A-Za-z0-9_.:-]{1,40})["']|Use:\s*"([A-Za-z0-9_.:-]{1,40})")"""
-)
 
 
 def _clean_doc_text(raw: str, *, max_chars: int = 320) -> str:
@@ -518,15 +548,16 @@ def _extract_endpoints(text: str) -> list[str]:
     seen: set[str] = set()
 
     def _add(item: str) -> None:
-        if item not in seen and len(found) < 20:
+        if item not in seen and len(found) < 24:
             seen.add(item)
             found.append(item)
 
     for m in _HTTP_DECORATOR_RE.finditer(text):
         method = m.group(1).upper()
         path = m.group(2).strip()
-        label = f"{method} {path}" if method != "ROUTE" else f"ROUTE {path}"
-        _add(label)
+        _add(f"{method} {path}")
+    for m in _CUSTOM_ROUTE_DEC_RE.finditer(text):
+        _add(f"{m.group(1).upper()} {m.group(2).strip()}")
     for m in _API_ROUTE_RE.finditer(text):
         _add(f"ROUTE {m.group(1).strip()}")
     for m in _CLI_SUBCMD_RE.finditer(text):
@@ -560,10 +591,17 @@ def _py_block_docstring(body_node: Node | None, source_bytes: bytes) -> str:
     return ""
 
 
-def _py_class_methods(body_node: Node | None, source_bytes: bytes) -> tuple[str, ...]:
+def _py_class_methods(
+    class_name: str,
+    body_node: Node | None,
+    source_bytes: bytes,
+    func_complexities: dict[int, int],
+) -> tuple[tuple[str, ...], list[AstSymbolInfo], dict[int, str]]:
     if body_node is None:
-        return ()
-    methods: list[str] = []
+        return (), [], {}
+    method_names: list[str] = []
+    method_infos: list[AstSymbolInfo] = []
+    node_map: dict[int, str] = {}
     for child in body_node.named_children:
         fn = child
         if child.type == "decorated_definition":
@@ -572,27 +610,60 @@ def _py_class_methods(body_node: Node | None, source_bytes: bytes) -> tuple[str,
             n = fn.child_by_field_name("name")
             if n is not None:
                 mname = _node_text(n, source_bytes).strip()
-                if not mname.startswith("_"):
-                    methods.append(mname)
-                    if len(methods) >= 8:
-                        break
-    return tuple(methods)
+                qual = f"{class_name}.{mname}"
+                node_map[fn.id] = qual
+                if not mname.startswith("_") and len(method_names) < 8:
+                    method_names.append(mname)
+                if mname != "__init__" or fn.end_point[0] > fn.start_point[0]:
+                    method_infos.append(
+                        AstSymbolInfo(
+                            name=qual,
+                            kind="method",
+                            exported=not mname.startswith("_"),
+                            doc=_py_block_docstring(fn.child_by_field_name("body"), source_bytes),
+                            complexity=func_complexities.get(fn.id, 1),
+                            start_line=child.start_point[0] + 1,
+                            end_line=child.end_point[0] + 1,
+                            signature=_extract_signature(fn, source_bytes, "python"),
+                        )
+                    )
+    return tuple(method_names), method_infos, node_map
 
 
-def _ts_class_methods(body_node: Node | None, source_bytes: bytes) -> tuple[str, ...]:
+def _ts_class_methods(
+    class_name: str,
+    body_node: Node | None,
+    source_bytes: bytes,
+    func_complexities: dict[int, int],
+) -> tuple[tuple[str, ...], list[AstSymbolInfo], dict[int, str]]:
     if body_node is None:
-        return ()
-    methods: list[str] = []
+        return (), [], {}
+    method_names: list[str] = []
+    method_infos: list[AstSymbolInfo] = []
+    node_map: dict[int, str] = {}
     for child in body_node.named_children:
         if child.type == "method_definition":
             n = child.child_by_field_name("name")
             if n is not None:
                 mname = _node_text(n, source_bytes).strip()
-                if not mname.startswith("_") and mname != "constructor":
-                    methods.append(mname)
-                    if len(methods) >= 8:
-                        break
-    return tuple(methods)
+                qual = f"{class_name}.{mname}"
+                node_map[child.id] = qual
+                if not mname.startswith("_") and mname != "constructor" and len(method_names) < 8:
+                    method_names.append(mname)
+                if mname != "constructor":
+                    method_infos.append(
+                        AstSymbolInfo(
+                            name=qual,
+                            kind="method",
+                            exported=not mname.startswith("_"),
+                            doc="",
+                            complexity=func_complexities.get(child.id, 1),
+                            start_line=child.start_point[0] + 1,
+                            end_line=child.end_point[0] + 1,
+                            signature=_extract_signature(child, source_bytes, "typescript"),
+                        )
+                    )
+    return tuple(method_names), method_infos, node_map
 
 
 def _extract_non_ast_summary(
@@ -728,16 +799,50 @@ def _extract_non_ast_summary(
     return "", [], []
 
 
+def _extract_string_or_template(node: Node, source_bytes: bytes) -> str | None:
+    """Return literal or `${...}`-interpolated template path from a string/template AST node."""
+    if node.type in {"string", "interpreted_string_literal", "string_literal"}:
+        txt = _node_text(node, source_bytes).strip()
+        if len(txt) >= 2 and txt[0] in ('"', "'", "`") and txt[-1] == txt[0]:
+            return txt[1:-1]
+        if txt.startswith(('"""', "'''")) and len(txt) >= 6:
+            return txt[3:-3]
+        return txt.strip("\"'")
+    if node.type == "template_string":
+        txt = _node_text(node, source_bytes).strip()
+        if txt.startswith("`") and txt.endswith("`"):
+            return txt[1:-1]
+    return None
+
+
+def _parse_decorator_route(dec_node: Node, source_bytes: bytes) -> tuple[str, str] | None:
+    """Extract `(METHOD, path_pattern)` from a Python or Rust route decorator/attribute."""
+    raw = _node_text(dec_node, source_bytes).strip()
+    m_custom = _CUSTOM_ROUTE_DEC_RE.search(raw)
+    if m_custom:
+        return m_custom.group(1).upper(), normalize_http_path(m_custom.group(2))
+    m_http = _HTTP_DECORATOR_RE.search(raw)
+    if m_http:
+        return m_http.group(1).upper(), normalize_http_path(m_http.group(2))
+    m_rust = re.search(r"""#\[(get|post|put|delete|patch|route)\(\s*["']([^"']+)["']""", raw, re.I)
+    if m_rust:
+        return m_rust.group(1).upper(), normalize_http_path(m_rust.group(2))
+    return None
+
+
 def _extract_ast_metadata(
     root: Node,
     source_bytes: bytes,
     grammar_key: str,
     func_complexities: dict[int, int],
-) -> tuple[str, list[AstSymbolInfo]]:
-    """Extract leading module doc and top-level/exported symbols in source order."""
+) -> tuple[str, list[AstSymbolInfo], dict[int, str], list[AstRouteHandler]]:
+    """Extract module doc, symbols (+ methods), node_id->symbol_name map, and route decorators."""
     children = root.children
     module_doc = ""
     symbols: list[AstSymbolInfo] = []
+    extra_methods: list[AstSymbolInfo] = []
+    node_symbol_map: dict[int, str] = {}
+    routes: list[AstRouteHandler] = []
     rust_impl_methods: dict[str, list[str]] = {}
     go_receiver_methods: dict[str, list[str]] = {}
 
@@ -758,7 +863,9 @@ def _extract_ast_metadata(
 
         for child in children:
             target = child
+            decorators: list[Node] = []
             if child.type == "decorated_definition":
+                decorators = [c for c in child.children if c.type == "decorator"]
                 target = next(
                     (
                         c
@@ -773,6 +880,8 @@ def _extract_ast_metadata(
                     continue
                 name = _node_text(name_node, source_bytes).strip()
                 doc = _py_block_docstring(target.child_by_field_name("body"), source_bytes)
+                sig = _extract_signature(target, source_bytes, grammar_key)
+                node_symbol_map[target.id] = name
                 symbols.append(
                     AstSymbolInfo(
                         name=name,
@@ -782,8 +891,20 @@ def _extract_ast_metadata(
                         complexity=func_complexities.get(target.id, 1),
                         start_line=child.start_point[0] + 1,
                         end_line=child.end_point[0] + 1,
+                        signature=sig,
                     )
                 )
+                for dec in decorators:
+                    parsed = _parse_decorator_route(dec, source_bytes)
+                    if parsed and parsed[1]:
+                        routes.append(
+                            AstRouteHandler(
+                                method=parsed[0],
+                                path_pattern=parsed[1],
+                                symbol_name=name,
+                                line=dec.start_point[0] + 1,
+                            )
+                        )
             elif target.type == "class_definition":
                 name_node = target.child_by_field_name("name")
                 if name_node is None:
@@ -791,6 +912,11 @@ def _extract_ast_metadata(
                 name = _node_text(name_node, source_bytes).strip()
                 body = target.child_by_field_name("body")
                 doc = _py_block_docstring(body, source_bytes)
+                method_names, method_infos, mmap = _py_class_methods(
+                    name, body, source_bytes, func_complexities
+                )
+                node_symbol_map[target.id] = name
+                node_symbol_map.update(mmap)
                 symbols.append(
                     AstSymbolInfo(
                         name=name,
@@ -800,13 +926,35 @@ def _extract_ast_metadata(
                         complexity=1,
                         start_line=child.start_point[0] + 1,
                         end_line=child.end_point[0] + 1,
-                        methods=_py_class_methods(body, source_bytes),
+                        methods=method_names,
                     )
                 )
+                extra_methods.extend(method_infos)
+                # Inspect decorated methods inside class (e.g. class-based HTTP handlers)
+                if body is not None:
+                    for item in body.named_children:
+                        if item.type == "decorated_definition":
+                            m_fn = next(
+                                (c for c in item.children if c.type == "function_definition"), None
+                            )
+                            m_name_node = m_fn.child_by_field_name("name") if m_fn else None
+                            if m_fn and m_name_node:
+                                qual = f"{name}.{_node_text(m_name_node, source_bytes).strip()}"
+                                for dec in item.children:
+                                    if dec.type == "decorator":
+                                        parsed = _parse_decorator_route(dec, source_bytes)
+                                        if parsed and parsed[1]:
+                                            routes.append(
+                                                AstRouteHandler(
+                                                    method=parsed[0],
+                                                    path_pattern=parsed[1],
+                                                    symbol_name=qual,
+                                                    line=dec.start_point[0] + 1,
+                                                )
+                                            )
 
     elif grammar_key in {"typescript", "tsx"}:
-        # Leading comment block before imports/code serves as module doc
-        lead_comments: list[str] = []
+        lead_comments = []
         for child in children:
             if child.type in _COMMENT_NODE_TYPES:
                 lead_comments.append(_node_text(child, source_bytes))
@@ -874,6 +1022,7 @@ def _extract_ast_metadata(
                         if re.match(r"use[A-Z]", name)
                         else "fn"
                     )
+                    node_symbol_map[decl.id] = name
                     symbols.append(
                         AstSymbolInfo(
                             name=name,
@@ -883,12 +1032,19 @@ def _extract_ast_metadata(
                             complexity=func_complexities.get(decl.id, 1),
                             start_line=sline,
                             end_line=eline,
+                            signature=_extract_signature(decl, source_bytes, grammar_key),
                         )
                     )
             elif dtype == "class_declaration":
                 n = decl.child_by_field_name("name")
                 if n is not None:
                     name = _node_text(n, source_bytes).strip()
+                    body = decl.child_by_field_name("body")
+                    method_names, method_infos, mmap = _ts_class_methods(
+                        name, body, source_bytes, func_complexities
+                    )
+                    node_symbol_map[decl.id] = name
+                    node_symbol_map.update(mmap)
                     symbols.append(
                         AstSymbolInfo(
                             name=name,
@@ -897,11 +1053,10 @@ def _extract_ast_metadata(
                             doc=doc,
                             start_line=sline,
                             end_line=eline,
-                            methods=_ts_class_methods(
-                                decl.child_by_field_name("body"), source_bytes
-                            ),
+                            methods=method_names,
                         )
                     )
+                    extra_methods.extend(method_infos)
             elif dtype in {"interface_declaration", "type_alias_declaration", "enum_declaration"}:
                 n = decl.child_by_field_name("name")
                 if n is not None:
@@ -942,9 +1097,12 @@ def _extract_ast_metadata(
                             else "fn"
                         )
                         comp = func_complexities.get(val.id, 1)
+                        sig = _extract_signature(val, source_bytes, grammar_key)
+                        node_symbol_map[val.id] = name
                     elif exported:
                         kind = "const"
                         comp = 1
+                        sig = ""
                     else:
                         continue
                     symbols.append(
@@ -956,12 +1114,14 @@ def _extract_ast_metadata(
                             complexity=comp,
                             start_line=sline,
                             end_line=eline,
+                            signature=sig,
                         )
                     )
 
     elif grammar_key == "rust":
         inner_docs: list[str] = []
         pending_docs: list[str] = []
+        pending_attrs: list[Node] = []
         last_doc_row = -10
         for child in children:
             if child.type in _COMMENT_NODE_TYPES:
@@ -975,6 +1135,7 @@ def _extract_ast_metadata(
                     last_doc_row = child.end_point[0]
                 continue
             if child.type == "attribute_item":
+                pending_attrs.append(child)
                 continue
 
             doc = (
@@ -983,23 +1144,39 @@ def _extract_ast_metadata(
                 else ""
             )
             pending_docs = []
+            attrs = pending_attrs
+            pending_attrs = []
             is_pub = any(c.type == "visibility_modifier" for c in child.children)
             sline, eline = child.start_point[0] + 1, child.end_point[0] + 1
 
             if child.type == "function_item":
                 n = child.child_by_field_name("name")
                 if n is not None:
+                    fname = _node_text(n, source_bytes).strip()
+                    node_symbol_map[child.id] = fname
                     symbols.append(
                         AstSymbolInfo(
-                            name=_node_text(n, source_bytes).strip(),
+                            name=fname,
                             kind="fn",
                             exported=is_pub,
                             doc=doc,
                             complexity=func_complexities.get(child.id, 1),
                             start_line=sline,
                             end_line=eline,
+                            signature=_extract_signature(child, source_bytes, grammar_key),
                         )
                     )
+                    for attr in attrs:
+                        parsed = _parse_decorator_route(attr, source_bytes)
+                        if parsed and parsed[1]:
+                            routes.append(
+                                AstRouteHandler(
+                                    method=parsed[0],
+                                    path_pattern=parsed[1],
+                                    symbol_name=fname,
+                                    line=attr.start_point[0] + 1,
+                                )
+                            )
             elif child.type in {"struct_item", "enum_item", "trait_item", "type_item"}:
                 n = child.child_by_field_name("name")
                 if n is not None:
@@ -1022,12 +1199,28 @@ def _extract_ast_metadata(
                     for item in body.named_children:
                         if item.type == "function_item":
                             mn = item.child_by_field_name("name")
-                            if mn is not None and (
-                                any(c.type == "visibility_modifier" for c in item.children)
-                                or not rust_impl_methods.get(tname)
-                            ):
-                                rust_impl_methods.setdefault(tname, []).append(
-                                    _node_text(mn, source_bytes).strip()
+                            if mn is not None:
+                                mname = _node_text(mn, source_bytes).strip()
+                                qual = f"{tname}.{mname}"
+                                node_symbol_map[item.id] = qual
+                                item_pub = any(
+                                    c.type == "visibility_modifier" for c in item.children
+                                )
+                                if item_pub or not rust_impl_methods.get(tname):
+                                    rust_impl_methods.setdefault(tname, []).append(mname)
+                                extra_methods.append(
+                                    AstSymbolInfo(
+                                        name=qual,
+                                        kind="method",
+                                        exported=item_pub,
+                                        doc="",
+                                        complexity=func_complexities.get(item.id, 1),
+                                        start_line=item.start_point[0] + 1,
+                                        end_line=item.end_point[0] + 1,
+                                        signature=_extract_signature(
+                                            item, source_bytes, grammar_key
+                                        ),
+                                    )
                                 )
         module_doc = _clean_doc_text("\n".join(inner_docs), max_chars=320)
         if rust_impl_methods:
@@ -1041,6 +1234,7 @@ def _extract_ast_metadata(
                     start_line=s.start_line,
                     end_line=s.end_line,
                     methods=tuple(rust_impl_methods.get(s.name, [])[:8]),
+                    signature=s.signature,
                 )
                 if s.kind in {"struct", "enum", "trait"} and s.name in rust_impl_methods
                 else s
@@ -1048,7 +1242,7 @@ def _extract_ast_metadata(
             ]
 
     elif grammar_key == "go":
-        pending_comments: list[str] = []
+        pending_comments = []
         last_comment_row = -10
         for child in children:
             if child.type in _COMMENT_NODE_TYPES:
@@ -1075,6 +1269,7 @@ def _extract_ast_metadata(
                 n = child.child_by_field_name("name")
                 if n is not None:
                     name = _node_text(n, source_bytes).strip()
+                    node_symbol_map[child.id] = name
                     symbols.append(
                         AstSymbolInfo(
                             name=name,
@@ -1084,6 +1279,7 @@ def _extract_ast_metadata(
                             complexity=func_complexities.get(child.id, 1),
                             start_line=sline,
                             end_line=eline,
+                            signature=_extract_signature(child, source_bytes, grammar_key),
                         )
                     )
             elif child.type == "type_declaration":
@@ -1118,10 +1314,24 @@ def _extract_ast_metadata(
                 mn = child.child_by_field_name("name")
                 if recv is not None and mn is not None:
                     recv_txt = _node_text(recv, source_bytes)
+                    mname = _node_text(mn, source_bytes).strip()
                     m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\)*$", recv_txt.strip())
                     if m:
-                        go_receiver_methods.setdefault(m.group(1), []).append(
-                            _node_text(mn, source_bytes).strip()
+                        recv_type = m.group(1)
+                        qual = f"{recv_type}.{mname}"
+                        node_symbol_map[child.id] = qual
+                        go_receiver_methods.setdefault(recv_type, []).append(mname)
+                        extra_methods.append(
+                            AstSymbolInfo(
+                                name=qual,
+                                kind="method",
+                                exported=mname[:1].isupper(),
+                                doc=doc,
+                                complexity=func_complexities.get(child.id, 1),
+                                start_line=sline,
+                                end_line=eline,
+                                signature=_extract_signature(child, source_bytes, grammar_key),
+                            )
                         )
         if go_receiver_methods:
             symbols = [
@@ -1134,13 +1344,229 @@ def _extract_ast_metadata(
                     start_line=s.start_line,
                     end_line=s.end_line,
                     methods=tuple(go_receiver_methods.get(s.name, [])[:8]),
+                    signature=s.signature,
                 )
                 if s.kind in {"struct", "type"} and s.name in go_receiver_methods
                 else s
                 for s in symbols
             ]
 
-    return module_doc, symbols[:32]
+    combined = [*symbols, *extra_methods]
+    return module_doc, combined[:64], node_symbol_map, routes
+
+
+def _split_callee(fn_node: Node, source_bytes: bytes) -> tuple[str, str]:
+    """Extract `(qualifier, callee_name)` from a call target expression."""
+    ntype = fn_node.type
+    if ntype == "identifier":
+        return "", _node_text(fn_node, source_bytes).strip()
+    if ntype == "attribute":
+        obj = fn_node.child_by_field_name("object")
+        attr = fn_node.child_by_field_name("attribute")
+        qual = _node_text(obj, source_bytes).strip() if obj is not None else ""
+        name = _node_text(attr, source_bytes).strip() if attr is not None else ""
+        return qual, name
+    if ntype in {"member_expression", "selector_expression", "field_expression"}:
+        obj = (
+            fn_node.child_by_field_name("object")
+            or fn_node.child_by_field_name("operand")
+            or fn_node.child_by_field_name("value")
+        )
+        prop = fn_node.child_by_field_name("property") or fn_node.child_by_field_name("field")
+        if obj is None and len(fn_node.named_children) >= 2:
+            obj = fn_node.named_children[0]
+            prop = fn_node.named_children[-1]
+        qual = _node_text(obj, source_bytes).strip() if obj is not None else ""
+        name = _node_text(prop, source_bytes).strip() if prop is not None else ""
+        return qual, name
+    if ntype == "scoped_identifier":
+        path_n = fn_node.child_by_field_name("path")
+        name_n = fn_node.child_by_field_name("name")
+        qual = _node_text(path_n, source_bytes).strip() if path_n is not None else ""
+        name = _node_text(name_n, source_bytes).strip() if name_n is not None else ""
+        return qual, name
+    txt = _node_text(fn_node, source_bytes).strip()
+    if "::" in txt:
+        q, n = txt.rsplit("::", 1)
+        return q.strip(), n.strip()
+    if "." in txt:
+        q, n = txt.rsplit(".", 1)
+        return q.strip(), n.strip()
+    return "", txt
+
+
+def _extract_method_from_fetch_opts(args_node: Node | None, source_bytes: bytes) -> str:
+    if args_node is None or len(args_node.named_children) < 2:
+        return "GET"
+    opts_txt = _node_text(args_node.named_children[1], source_bytes)
+    m = re.search(
+        r"""method\s*:\s*["'](GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD)["']""", opts_txt, re.I
+    )
+    if m:
+        return m.group(1).upper()
+    return "GET"
+
+
+def _extract_calls_and_seams(
+    root: Node,
+    source_bytes: bytes,
+    grammar_key: str,
+    node_symbol_map: dict[int, str],
+    existing_routes: list[AstRouteHandler],
+) -> tuple[list[AstCallSite], list[AstRouteHandler], list[AstHttpCall]]:
+    """Walk AST to collect call sites, registration routes, and client HTTP calls."""
+    call_sites: list[AstCallSite] = []
+    routes: list[AstRouteHandler] = list(existing_routes)
+    http_calls: list[AstHttpCall] = []
+
+    seen_calls: set[tuple[str, str, str, int]] = set()
+    seen_routes: set[tuple[str, str, str]] = {
+        (r.method, r.path_pattern, r.symbol_name) for r in routes
+    }
+    seen_http: set[tuple[str, str, str, int]] = set()
+
+    def _add_call(caller: str, callee: str, qual: str, line: int) -> None:
+        if not callee or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", callee):
+            return
+        if len(qual) > 64:
+            qual = qual.rsplit(".", 1)[-1].rsplit("::", 1)[-1][:48]
+        key = (caller, callee, qual, line)
+        if key not in seen_calls and len(call_sites) < 400:
+            seen_calls.add(key)
+            call_sites.append(
+                AstCallSite(caller_symbol=caller, callee_name=callee, qualifier=qual, line=line)
+            )
+
+    def _add_route(method: str, path_pat: str, sym: str, line: int) -> None:
+        norm = normalize_http_path(path_pat)
+        if not norm:
+            return
+        key = (method.upper(), norm, sym)
+        if key not in seen_routes:
+            seen_routes.add(key)
+            routes.append(
+                AstRouteHandler(
+                    method=method.upper(), path_pattern=norm, symbol_name=sym, line=line
+                )
+            )
+
+    def _add_http(method: str, path_pat: str, caller: str, line: int) -> None:
+        norm = normalize_http_path(path_pat)
+        if not norm or not norm.startswith("/"):
+            return
+        key = (method.upper(), norm, caller, line)
+        if key not in seen_http and len(http_calls) < 120:
+            seen_http.add(key)
+            http_calls.append(
+                AstHttpCall(
+                    method=method.upper(), path_pattern=norm, caller_symbol=caller, line=line
+                )
+            )
+
+    def _inspect_call(node: Node, caller: str) -> None:
+        fn_node = node.child_by_field_name("function")
+        args_node = node.child_by_field_name("arguments")
+        if fn_node is None:
+            return
+        qual, callee = _split_callee(fn_node, source_bytes)
+        line = node.start_point[0] + 1
+        _add_call(caller, callee, qual, line)
+
+        named_args = args_node.named_children if args_node is not None else []
+        first_str = _extract_string_or_template(named_args[0], source_bytes) if named_args else None
+
+        # Route registrations: app.get("/api/x", handler), mux.HandleFunc("/api/x", h)
+        callee_low = callee.lower()
+        qual_tail = qual.rsplit(".", 1)[-1].rsplit("::", 1)[-1].lower()
+        if first_str and first_str.startswith("/"):
+            if callee_low in {"get", "post", "put", "delete", "patch", "route", "api_route"} and (
+                qual_tail in {"app", "router", "bp", "api", "server", "r", ""}
+                or "route" in qual_tail
+            ):
+                handler_sym = caller or callee
+                for extra_arg in named_args[1:]:
+                    txt = _node_text(extra_arg, source_bytes).strip()
+                    m_h = re.match(
+                        r"^(?:get|post|put|delete|patch)\(\s*([A-Za-z_][A-Za-z0-9_]*)", txt
+                    )
+                    if m_h:
+                        handler_sym = m_h.group(1)
+                        break
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", txt):
+                        handler_sym = txt
+                        break
+                method = callee.upper() if callee.upper() in _HTTP_METHODS else "ROUTE"
+                _add_route(method, first_str, handler_sym, line)
+                return
+            if callee in {"HandleFunc", "Handle"} and len(named_args) >= 2:
+                handler_sym = _node_text(named_args[1], source_bytes).strip()
+                handler_sym = handler_sym.rsplit(".", 1)[-1]
+                _add_route("ROUTE", first_str, handler_sym or caller, line)
+                return
+
+        # Client HTTP calls: fetch(...), axios.*, http.Get/Post, requestJson("/api/...")
+        if callee == "fetch" and first_str:
+            _add_http(
+                _extract_method_from_fetch_opts(args_node, source_bytes), first_str, caller, line
+            )
+        elif (
+            first_str
+            and qual_tail in {"axios", "http", "client", "requests", "httpx"}
+            and callee_low in {"get", "post", "put", "delete", "patch"}
+        ):
+            _add_http(callee.upper(), first_str, caller, line)
+        elif first_str and (
+            first_str.startswith("/api/")
+            or (
+                grammar_key in {"typescript", "tsx"}
+                and callee_low in {"request", "requestjson", "apifetch", "fetchjson", "callapi"}
+            )
+        ):
+            method = "GET"
+            if any(
+                tok in callee_low
+                for tok in ("post", "create", "start", "analyze", "export", "stop", "shutdown")
+            ):
+                method = "POST"
+            elif args_node is not None:
+                arg_txt = _node_text(args_node, source_bytes)
+                m_m = re.search(
+                    r"""method\s*:\s*["'](GET|POST|PUT|DELETE|PATCH)["']""", arg_txt, re.I
+                )
+                if m_m:
+                    method = m_m.group(1).upper()
+            _add_http(method, first_str, caller, line)
+
+    def _walk(node: Node, current_symbol: str) -> None:
+        if grammar_key == "python" and node.type == "decorator":
+            return
+        sym = node_symbol_map.get(node.id, current_symbol)
+        ntype = node.type
+        if ntype in {"call", "call_expression"}:
+            _inspect_call(node, sym)
+        elif ntype == "new_expression" and grammar_key in {"typescript", "tsx"}:
+            ctor = node.child_by_field_name("constructor")
+            args = node.child_by_field_name("arguments")
+            if ctor is not None:
+                ctor_name = _node_text(ctor, source_bytes).strip()
+                if ctor_name == "EventSource" and args is not None and args.named_children:
+                    url_str = _extract_string_or_template(args.named_children[0], source_bytes)
+                    if url_str:
+                        _add_http("GET", url_str, sym, node.start_point[0] + 1)
+                elif re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", ctor_name):
+                    _add_call(sym, ctor_name, "", node.start_point[0] + 1)
+        elif ntype in {"jsx_opening_element", "jsx_self_closing_element"}:
+            name_node = node.child_by_field_name("name")
+            if name_node is not None:
+                tag = _node_text(name_node, source_bytes).strip()
+                if tag and tag[:1].isupper() and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", tag):
+                    _add_call(sym, tag, "", node.start_point[0] + 1)
+
+        for child in node.children:
+            _walk(child, sym)
+
+    _walk(root, "__module__")
+    return call_sites, routes, http_calls
 
 
 def analyze_file_ast(rel_path: str, text: str) -> AstFileInfo:
@@ -1192,7 +1618,6 @@ def analyze_file_ast(rel_path: str, text: str) -> AstFileInfo:
     func_complexities: dict[int, int] = {}
     ast_test_symbol = False
     ast_main_symbol = False
-    structural_diags: list[StructuralDiagnostic] = []
     raw_imports_all: list[str] = []
 
     stack = [root]
@@ -1224,17 +1649,6 @@ def analyze_file_ast(rel_path: str, text: str) -> AstFileInfo:
                 max_complexity = comp
             if fname and (most_complex_symbol is None or comp > most_complex_symbol[1]):
                 most_complex_symbol = (fname, comp)
-            if comp > 22 and grammar_key in {"go", "rust", "typescript", "tsx"}:
-                row, col = node.start_point
-                structural_diags.append(
-                    StructuralDiagnostic(
-                        line=row + 1,
-                        col=col + 1,
-                        rule_code="CC001",
-                        category="complexity",
-                        message=f"High cyclomatic complexity ({comp} branches) — split function.",
-                    )
-                )
 
         if (
             ntype == "attribute_item"
@@ -1245,90 +1659,33 @@ def analyze_file_ast(rel_path: str, text: str) -> AstFileInfo:
 
         if ntype in _TYPE_NODE_TYPES:
             type_def_count += 1
-
         if ntype in _LOOP_NODE_TYPES:
             loop_count += 1
-
         if ntype in _TYPED_NODE_TYPES:
             typed_nodes += 1
-
         if ntype in _COMMENT_NODE_TYPES:
             docstring_nodes += 1
-
         if ntype in _JSX_NODE_TYPES:
             jsx_nodes += 1
 
-        if ntype in {"except_clause", "catch_clause"}:
-            block = (
-                next((c for c in node.children if c.type == "block"), None)
-                if ntype == "except_clause"
-                else node.child_by_field_name("body")
-            )
-            stmts = (
-                [c for c in block.named_children if c.type not in _COMMENT_NODE_TYPES]
-                if block is not None
-                else []
-            )
-            is_empty = block is not None and (
-                not stmts
-                or (
-                    len(stmts) == 1
-                    and (
-                        stmts[0].type == "pass_statement"
-                        or _node_text(stmts[0], source_bytes).strip() == "..."
-                    )
-                )
-            )
-            if is_empty:
-                row, col = node.start_point
-                structural_diags.append(
-                    StructuralDiagnostic(
-                        line=row + 1,
-                        col=col + 1,
-                        rule_code="CC002",
-                        category="correctness",
-                        message="Silent empty exception/error handler detected.",
-                    )
-                )
-
         stack.extend(node.children)
 
-    if sloc > 750 and grammar_key in {"go", "rust", "typescript", "tsx"}:
-        structural_diags.append(
-            StructuralDiagnostic(
-                line=1,
-                col=1,
-                rule_code="CC003",
-                category="maintainability",
-                message=f"Large module ({sloc} SLOC) — candidate for modularization.",
-            )
-        )
-
     is_test = _is_test_path(rel_path) or ast_test_symbol
-    if grammar_key == "rust" and not is_test:
-        for idx, line_txt in enumerate(code_surface.splitlines(), start=1):
-            positions = [p for tok in (".unwrap()", "panic!(") if (p := line_txt.find(tok)) >= 0]
-            if positions:
-                structural_diags.append(
-                    StructuralDiagnostic(
-                        line=idx,
-                        col=min(positions) + 1,
-                        rule_code="RS001",
-                        category="safety",
-                        message="Unchecked `.unwrap()` / `panic!` in non-test Rust code.",
-                    )
-                )
-                if len(structural_diags) >= 12:
-                    break
-
     raw_imports = list(dict.fromkeys(imp for imp in raw_imports_all if imp))
     symbol_count = func_count + type_def_count
     denom = max(1, symbol_count + 2)
     doc_signal = min(1.0, (typed_nodes * 0.25 + max(comment_lines, docstring_nodes) * 0.4) / denom)
-    module_doc, ast_symbols = _extract_ast_metadata(
+    module_doc, ast_symbols, node_symbol_map, dec_routes = _extract_ast_metadata(
         root, source_bytes, grammar_key, func_complexities
     )
+    call_sites, route_handlers, http_calls = _extract_calls_and_seams(
+        root, source_bytes, grammar_key, node_symbol_map, dec_routes
+    )
     endpoints = _extract_endpoints(text)
+    for rh in route_handlers:
+        label = f"{rh.method} {rh.path_pattern}"
+        if label not in endpoints and len(endpoints) < 24:
+            endpoints.append(label)
 
     has_py_main = 'if __name__ == "__main__"' in text or "if __name__ == '__main__'" in text
     signals = {
@@ -1337,11 +1694,7 @@ def analyze_file_ast(rel_path: str, text: str) -> AstFileInfo:
         "loop_count": loop_count,
         "has_main": ast_main_symbol or has_py_main,
         "is_test": is_test,
-        "route_hints": bool(_ROUTE_RE.search(code_surface))
-        or any(
-            ep.startswith(("GET ", "POST ", "PUT ", "DELETE ", "PATCH ", "ROUTE "))
-            for ep in endpoints
-        ),
+        "route_hints": bool(_ROUTE_RE.search(code_surface)) or bool(route_handlers),
         "db_hints": bool(_DB_RE.search(code_surface)),
         "auth_hints": bool(_AUTH_RE.search(code_surface)),
         "cli_hints": bool(_CLI_RE.search(code_surface)),
@@ -1358,11 +1711,13 @@ def analyze_file_ast(rel_path: str, text: str) -> AstFileInfo:
         type_or_doc_ratio=round(doc_signal, 3),
         raw_imports=raw_imports,
         signals=signals,
-        structural_diagnostics=structural_diags,
         module_doc=module_doc,
         symbols=ast_symbols,
         endpoints=endpoints,
         most_complex_symbol=most_complex_symbol,
+        call_sites=call_sites,
+        route_handlers=route_handlers,
+        http_calls=http_calls,
     )
 
 
@@ -1383,7 +1738,7 @@ def _is_test_path(rel_path: str) -> bool:
 
 
 def scan_worktree_ast(worktree_root: Path) -> dict[str, AstFileInfo]:
-    """Walk a checked-out worktree (without following symlinks) and analyze all source files."""
+    """Walk a checked-out directory (without following symlinks) and analyze all source files."""
     root = worktree_root.resolve()
     results: dict[str, AstFileInfo] = {}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
