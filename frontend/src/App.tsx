@@ -1,8 +1,8 @@
-import { FolderGit2, Loader2, TrainFront } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnalyzeRepoPopover } from "./components/AnalyzeRepoPopover";
 import { DockedLineStrip } from "./components/DockedLineStrip";
 import { FileIndexDrawer } from "./components/FileIndexDrawer";
+import { Icon } from "./components/Icons";
 import { OverviewLineDeck } from "./components/OverviewLineDeck";
 import { RouteFinderModal } from "./components/RouteFinderModal";
 import { ScrollyStepper } from "./components/ScrollyStepper";
@@ -385,13 +385,13 @@ export default function App() {
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {loading ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-400">
-            <Loader2 className="w-7 h-7 animate-spin text-cyan-400" />
+            <Icon name="Loader2" className="w-7 h-7 animate-spin text-cyan-400" />
             <span className="text-xs font-medium">Loading CodeMetro Transit Map...</span>
           </div>
         ) : !bundle ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
             <div className="h-14 w-14 rounded-2xl border border-cyan-500/30 bg-cyan-500/10 flex items-center justify-center text-cyan-300 mb-4">
-              <TrainFront className="w-7 h-7" />
+              <Icon name="TrainFront" className="w-7 h-7" />
             </div>
             <h1 className="text-lg font-bold text-white">Welcome to CodeMetro</h1>
             <p className="mt-2 text-xs text-slate-400 leading-relaxed">
@@ -404,7 +404,7 @@ export default function App() {
                 onClick={() => setShowAnalyze(true)}
                 className="mt-5 inline-flex items-center gap-2 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 transition"
               >
-                <FolderGit2 className="w-4 h-4" />
+                <Icon name="FolderGit2" className="w-4 h-4" />
                 Analyze Repository
               </button>
             )}

@@ -1,4 +1,3 @@
-import { Check, Copy, ExternalLink, FileCode2, Flame, Maximize2, Minimize2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type AppMode, getFileSource } from "../data/apiClient";
 import { type CodeTokenKind, tokenizeCodeLines } from "../data/codeHighlight";
@@ -10,6 +9,7 @@ import type {
   SourceFilePayload,
   TransitBundle,
 } from "../data/types";
+import { Icon } from "./Icons";
 
 interface SpotlightCodePaneProps {
   bundle: TransitBundle;
@@ -146,7 +146,7 @@ export function SpotlightCodePane({
     <div className="h-full w-full min-w-0 flex flex-col bg-[#080d18] border-l border-slate-800/90 overflow-hidden">
       <div className="shrink-0 border-b border-slate-800/90 bg-slate-950/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 max-w-full flex items-center gap-2">
-          <FileCode2 className="w-4 h-4 text-cyan-400 shrink-0" />
+          <Icon name="FileCode2" className="w-4 h-4 text-cyan-400 shrink-0" />
           <div className="min-w-0">
             <div className="text-xs font-semibold text-white truncate">{targetTitle}</div>
             <div className="font-mono text-[11px] text-slate-400 truncate">
@@ -167,17 +167,8 @@ export function SpotlightCodePane({
               className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:text-white transition"
               title={viewFullFile ? "Show focused snippet" : "Expand full file"}
             >
-              {viewFullFile ? (
-                <>
-                  <Minimize2 className="w-3 h-3" />
-                  Focused
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="w-3 h-3" />
-                  Full File
-                </>
-              )}
+              <Icon name={viewFullFile ? "Minimize2" : "Maximize2"} className="w-3 h-3" />
+              {viewFullFile ? "Focused" : "Full File"}
             </button>
           )}
 
@@ -191,7 +182,7 @@ export function SpotlightCodePane({
             }`}
             title="Inspect Blast Radius for this file"
           >
-            <Flame className="w-3 h-3 text-amber-400" />
+            <Icon name="Flame" className="w-3 h-3 text-amber-400" />
             <span>
               {isBlastActive && blastRadius
                 ? `${blastRadius.upstreamFiles.length}↑ · ${blastRadius.downstreamFiles.length}↓`
@@ -206,7 +197,10 @@ export function SpotlightCodePane({
             className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-40 transition"
             title="Copy visible code"
           >
-            {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+            <Icon
+              name={copied ? "Check" : "Copy"}
+              className={copied ? "w-3 h-3 text-emerald-400" : "w-3 h-3"}
+            />
             <span>{copied ? "Copied" : "Copy"}</span>
           </button>
 
@@ -216,7 +210,7 @@ export function SpotlightCodePane({
               className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 transition"
               title={`Open ${targetFile}:${highlightStart} in ${editor === "vscode" ? "VS Code" : "Cursor"}`}
             >
-              <ExternalLink className="w-3 h-3" />
+              <Icon name="ExternalLink" className="w-3 h-3" />
               <span>Open in {editor === "vscode" ? "VS Code" : "Cursor"}</span>
             </a>
           )}

@@ -1,7 +1,7 @@
-import { Download, FolderTree, MoreHorizontal, Plus, Power, Route, TrainFront } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AppMode } from "../data/apiClient";
 import type { EditorKind, HealthStatus, RepoSummary } from "../data/types";
+import { Icon } from "./Icons";
 
 interface TopBarProps {
   mode: AppMode;
@@ -73,7 +73,7 @@ export function TopBar({
           title="Return to Overview Transit Map"
         >
           <span className="flex h-6 w-6 items-center justify-center rounded-md bg-cyan-500/15 border border-cyan-400/30 text-cyan-300">
-            <TrainFront className="w-3.5 h-3.5" />
+            <Icon name="TrainFront" className="w-3.5 h-3.5" />
           </span>
           <span className="font-bold tracking-tight text-sm text-white">CodeMetro</span>
         </button>
@@ -125,7 +125,7 @@ export function TopBar({
             title="Analyze repository"
             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-900 hover:text-cyan-300 transition shrink-0"
           >
-            <Plus className="w-4 h-4" />
+            <Icon name="Plus" className="w-4 h-4" />
           </button>
         )}
       </div>
@@ -139,7 +139,7 @@ export function TopBar({
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-slate-700 hover:bg-slate-900 hover:text-white transition"
               title="A -> B Route Finder (⌘K)"
             >
-              <Route className="w-3.5 h-3.5 text-cyan-400" />
+              <Icon name="Route" className="w-3.5 h-3.5 text-cyan-400" />
               <span className="hidden sm:inline">Route Finder</span>
               <kbd className="hidden lg:inline-block rounded bg-slate-800/90 px-1 py-0.5 text-[10px] font-mono text-slate-400">
                 ⌘K
@@ -152,7 +152,7 @@ export function TopBar({
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-slate-700 hover:bg-slate-900 hover:text-white transition"
               title="Station Yard / File Index"
             >
-              <FolderTree className="w-3.5 h-3.5 text-amber-400" />
+              <Icon name="FolderTree" className="w-3.5 h-3.5 text-amber-400" />
               <span className="hidden sm:inline">File Index</span>
             </button>
           </>
@@ -172,7 +172,7 @@ export function TopBar({
                 : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:bg-slate-900 hover:text-white"
             }`}
           >
-            <MoreHorizontal className="w-4 h-4" />
+            <Icon name="MoreHorizontal" className="w-4 h-4" />
           </button>
 
           {menuOpen && (
@@ -214,7 +214,7 @@ export function TopBar({
                       }}
                       className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-900 disabled:opacity-50 transition"
                     >
-                      <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <Icon name="Download" className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       <span>{exporting ? "Exporting..." : "Export static bundle"}</span>
                     </button>
                   )}
@@ -228,7 +228,7 @@ export function TopBar({
                     }}
                     className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-rose-300/90 hover:bg-rose-500/10 hover:text-rose-200 transition"
                   >
-                    <Power className="w-3.5 h-3.5 shrink-0" />
+                    <Icon name="Power" className="w-3.5 h-3.5 shrink-0" />
                     <span>Stop local server</span>
                   </button>
 

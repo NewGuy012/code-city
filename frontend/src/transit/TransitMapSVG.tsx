@@ -1,5 +1,5 @@
-import { Download, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Icon } from "../components/Icons";
 import type {
   BlastRadiusResult,
   CallEdge,
@@ -160,7 +160,7 @@ export function TransitMapSVG({
           className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition"
           title="Zoom in"
         >
-          <ZoomIn className="w-3.5 h-3.5" />
+          <Icon name="ZoomIn" className="w-3.5 h-3.5" />
         </button>
         <button
           type="button"
@@ -168,7 +168,7 @@ export function TransitMapSVG({
           className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition"
           title="Zoom out"
         >
-          <ZoomOut className="w-3.5 h-3.5" />
+          <Icon name="ZoomOut" className="w-3.5 h-3.5" />
         </button>
         <button
           type="button"
@@ -176,7 +176,7 @@ export function TransitMapSVG({
           className="p-1.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition"
           title="Reset camera"
         >
-          <RotateCcw className="w-3.5 h-3.5" />
+          <Icon name="RotateCcw" className="w-3.5 h-3.5" />
         </button>
         <div className="h-4 w-px bg-slate-800 mx-0.5" />
         <button
@@ -185,7 +185,7 @@ export function TransitMapSVG({
           className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium text-slate-200 hover:bg-slate-800 transition"
           title="Download standalone SVG"
         >
-          <Download className="w-3.5 h-3.5 text-cyan-400" />
+          <Icon name="Download" className="w-3.5 h-3.5 text-cyan-400" />
           Export SVG
         </button>
       </div>

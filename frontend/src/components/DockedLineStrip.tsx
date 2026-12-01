@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowLeft, ArrowUp, Repeat } from "lucide-react";
 import type { TransitLine } from "../data/types";
+import { Icon } from "./Icons";
 
 interface DockedLineStripProps {
   line: TransitLine;
@@ -41,7 +41,7 @@ export function DockedLineStrip({
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-500 hover:text-white transition"
           title="Return to Overview Map (Esc)"
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
+          <Icon name="ArrowLeft" className="w-3.5 h-3.5" />
           <span>All Lines</span>
           <kbd className="hidden sm:inline rounded bg-slate-800 px-1 py-0.5 text-[10px] font-mono text-slate-400">
             Esc
@@ -128,7 +128,7 @@ export function DockedLineStrip({
                         className="inline-flex items-center gap-0.5 rounded px-1 py-0 text-[9px] font-bold text-slate-950 shadow hover:brightness-110 transition"
                         style={{ backgroundColor: other.color }}
                       >
-                        <Repeat className="w-2 h-2" />
+                        <Icon name="Repeat" className="w-2 h-2" />
                         {other.code}
                       </button>
                     ))}
@@ -151,7 +151,7 @@ export function DockedLineStrip({
           className="rounded-md border border-slate-700/80 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800 disabled:opacity-35 transition"
           title="Previous station (↑)"
         >
-          <ArrowUp className="w-3.5 h-3.5" />
+          <Icon name="ArrowUp" className="w-3.5 h-3.5" />
         </button>
         <button
           type="button"
@@ -160,7 +160,7 @@ export function DockedLineStrip({
           className="rounded-md border border-slate-700/80 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800 disabled:opacity-35 transition"
           title="Next station (↓)"
         >
-          <ArrowDown className="w-3.5 h-3.5" />
+          <Icon name="ArrowDown" className="w-3.5 h-3.5" />
         </button>
       </div>
     </div>

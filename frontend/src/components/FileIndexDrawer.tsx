@@ -1,8 +1,8 @@
-import { ExternalLink, FileCode2, Flame, FolderTree, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type AppMode } from "../data/apiClient";
 import { buildRepoFileUri } from "../data/editorLinks";
 import type { BlastRadiusResult, EditorKind, FileEntry, TransitBundle } from "../data/types";
+import { Icon } from "./Icons";
 import { SpotlightCodePane } from "./SpotlightCodePane";
 
 interface FileIndexDrawerProps {
@@ -76,7 +76,7 @@ export function FileIndexDrawer({
       >
         <div className="shrink-0 border-b border-slate-800 px-4 py-3 flex items-center justify-between bg-slate-950">
           <div className="flex items-center gap-2">
-            <FolderTree className="w-4 h-4 text-amber-400" />
+            <Icon name="FolderTree" className="w-4 h-4 text-amber-400" />
             <h2 className="text-sm font-bold text-white">Station Yard / File Index</h2>
             <span className="text-xs text-slate-400">
               {bundle.files.length} files indexed ({offLineCount} off-line)
@@ -87,13 +87,13 @@ export function FileIndexDrawer({
             onClick={onClose}
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition"
           >
-            <X className="w-4 h-4" />
+            <Icon name="X" className="w-4 h-4" />
           </button>
         </div>
 
         <div className="shrink-0 border-b border-slate-800/80 px-4 py-2.5 flex flex-wrap items-center gap-2 bg-slate-950/60">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+            <Icon name="Search" className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
             <input
               type="text"
               value={query}
@@ -176,7 +176,7 @@ export function FileIndexDrawer({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <Icon name="FileCode2" className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span className="font-mono text-xs font-semibold text-white truncate">
                         {f.file_path}
                       </span>
@@ -224,7 +224,7 @@ export function FileIndexDrawer({
                           : "border-slate-800 bg-slate-950 text-slate-400 hover:text-white"
                       }`}
                     >
-                      <Flame className="w-2.5 h-2.5 text-amber-400" />
+                      <Icon name="Flame" className="w-2.5 h-2.5 text-amber-400" />
                       Blast
                     </button>
                     {editUri && (
@@ -233,7 +233,7 @@ export function FileIndexDrawer({
                         onClick={(e) => e.stopPropagation()}
                         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] border border-slate-800 bg-slate-950 text-cyan-300 hover:border-cyan-500/40"
                       >
-                        <ExternalLink className="w-2.5 h-2.5" />
+                        <Icon name="ExternalLink" className="w-2.5 h-2.5" />
                         Edit
                       </a>
                     )}

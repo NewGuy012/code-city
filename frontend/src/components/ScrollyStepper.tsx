@@ -1,16 +1,6 @@
-import {
-  AlertTriangle,
-  ArrowDown,
-  ChevronDown,
-  ChevronRight,
-  Flame,
-  GitCommitHorizontal,
-  Layers,
-  TestTube2,
-  Users,
-} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { BlastRadiusResult, LocalStop, StationStop, TransitLine } from "../data/types";
+import { Icon } from "./Icons";
 
 interface ScrollyStepperProps {
   line: TransitLine;
@@ -203,7 +193,7 @@ export function ScrollyStepper({
                   }`}
                   title="Highlight Blast Radius for this file"
                 >
-                  <Flame className="w-3 h-3 text-amber-400" />
+                  <Icon name="Flame" className="w-3 h-3 text-amber-400" />
                   Blast
                 </button>
               </div>
@@ -235,7 +225,7 @@ export function ScrollyStepper({
                 <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex flex-wrap items-center gap-1.5 text-[11px]">
                   {stop.git_signals.churn_90d > 0 && (
                     <span className="inline-flex items-center gap-1 rounded bg-slate-950 px-2 py-0.5 text-slate-300 border border-slate-800">
-                      <GitCommitHorizontal className="w-3 h-3 text-cyan-400" />
+                      <Icon name="GitCommitHorizontal" className="w-3 h-3 text-cyan-400" />
                       90d churn: {stop.git_signals.churn_90d}
                     </span>
                   )}
@@ -249,12 +239,12 @@ export function ScrollyStepper({
                       className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-amber-200 border border-amber-500/30"
                       title="Bus Factor Warning: only 1 author touched this file in the last 90 days"
                     >
-                      <AlertTriangle className="w-3 h-3 text-amber-400" />1 author
+                      <Icon name="AlertTriangle" className="w-3 h-3 text-amber-400" />1 author
                     </span>
                   )}
                   {stop.git_signals.distinct_authors_90d > 1 && (
                     <span className="inline-flex items-center gap-1 rounded bg-slate-950 px-2 py-0.5 text-slate-300 border border-slate-800">
-                      <Users className="w-3 h-3 text-slate-400" />
+                      <Icon name="Users" className="w-3 h-3 text-slate-400" />
                       {stop.git_signals.distinct_authors_90d} authors
                     </span>
                   )}
@@ -285,12 +275,11 @@ export function ScrollyStepper({
                     }}
                     className="inline-flex max-w-full items-center gap-1.5 text-left text-[11px] font-medium text-slate-300 hover:text-white transition"
                   >
-                    {localsExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                    <Layers className="w-3 h-3 text-cyan-400 shrink-0" />
+                    <Icon
+                      name={localsExpanded ? "ChevronDown" : "ChevronRight"}
+                      className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                    />
+                    <Icon name="Layers" className="w-3 h-3 text-cyan-400 shrink-0" />
                     <span className="min-w-0 break-words">
                       Local Stops ({stop.local_stops.length} helpers / models / tests)
                     </span>
@@ -317,7 +306,10 @@ export function ScrollyStepper({
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                 {ls.relation === "test" && (
-                                  <TestTube2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  <Icon
+                                    name="TestTube2"
+                                    className="w-3 h-3 text-emerald-400 shrink-0"
+                                  />
                                 )}
                                 <span className="font-mono text-[11px] font-semibold text-white min-w-0 truncate">
                                   {ls.name}
@@ -344,7 +336,11 @@ export function ScrollyStepper({
 
             {stop.edge_to_next && idx < line.stops.length - 1 && (
               <div className="flex items-center gap-2 pl-5 py-0.5 text-[11px] font-mono text-slate-400 min-w-0">
-                <ArrowDown className="w-3.5 h-3.5 shrink-0" style={{ color: line.color }} />
+                <Icon
+                  name="ArrowDown"
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: line.color }}
+                />
                 <span className="min-w-0 break-words rounded-md border border-slate-800 bg-slate-950/90 px-2 py-0.5 text-cyan-300/90">
                   {stop.edge_to_next}
                 </span>

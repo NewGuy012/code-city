@@ -1,7 +1,7 @@
-import { ArrowRight, ArrowRightLeft, MapPin, Route, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { findShortestRoute } from "../data/graphAlgorithms";
 import type { FileEntry, RouteResult, TransitBundle } from "../data/types";
+import { Icon } from "./Icons";
 
 function filterFileEntries(fileIndex: FileEntry[], q: string): FileEntry[] {
   const low = q.trim().toLowerCase();
@@ -40,7 +40,7 @@ function FilePicker({
         {label}
       </label>
       <div className="relative">
-        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+        <Icon name="Search" className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
         <input
           type="text"
           value={query}
@@ -129,7 +129,7 @@ export function RouteFinderModal({
       >
         <div className="border-b border-slate-800 px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Route className="w-4 h-4 text-cyan-400" />
+            <Icon name="Route" className="w-4 h-4 text-cyan-400" />
             <h2 className="text-sm font-bold text-white">A → B Route Finder</h2>
             <span className="text-[11px] text-slate-400">
               Shortest call / HTTP seam / import path (&lt; 2ms BFS)
@@ -140,7 +140,7 @@ export function RouteFinderModal({
             onClick={onClose}
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition"
           >
-            <X className="w-4 h-4" />
+            <Icon name="X" className="w-4 h-4" />
           </button>
         </div>
 
@@ -161,7 +161,7 @@ export function RouteFinderModal({
               className="mt-6 self-start rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:text-white hover:border-slate-500 transition"
               title="Swap A and B"
             >
-              <ArrowRightLeft className="w-3.5 h-3.5" />
+              <Icon name="ArrowRightLeft" className="w-3.5 h-3.5" />
             </button>
 
             <FilePicker
@@ -210,7 +210,7 @@ export function RouteFinderModal({
                       }}
                       className="inline-flex items-center gap-1 rounded-md bg-cyan-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-cyan-400 transition"
                     >
-                      <MapPin className="w-3.5 h-3.5" />
+                      <Icon name="MapPin" className="w-3.5 h-3.5" />
                       Show on Transit Map
                     </button>
                   </div>
@@ -234,7 +234,7 @@ export function RouteFinderModal({
                         >
                           {hop.fromFile}
                         </button>
-                        <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <Icon name="ArrowRight" className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                         <button
                           type="button"
                           onClick={() => {
