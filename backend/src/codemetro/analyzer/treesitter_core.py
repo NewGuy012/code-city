@@ -18,7 +18,7 @@ import tree_sitter_rust
 import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser
 
-from codecity.fs_utils import (
+from codemetro.fs_utils import (
     MAX_ANALYZED_FILE_BYTES,
     SKIP_DIRS,
     SKIP_EXTENSIONS,

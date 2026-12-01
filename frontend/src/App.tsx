@@ -153,7 +153,7 @@ export default function App() {
     };
   }, []);
 
-  // Browser tab presence heartbeat for `codecity serve --auto-exit` / `codecity dev`
+  // Browser tab presence heartbeat for `codemetro serve --auto-exit` / `codemetro dev`
   useEffect(() => {
     if (mode !== "live") return;
     const clientId =

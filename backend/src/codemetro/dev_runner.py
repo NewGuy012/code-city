@@ -21,17 +21,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from codecity.api.exporter import default_frontend_dist
-from codecity.fs_utils import find_bun
+from codemetro.api.exporter import default_frontend_dist
+from codemetro.fs_utils import find_bun
 
 SERVER_STATE_FILENAME = "server.json"
-SUPERVISED_ENV = "CODECITY_SUPERVISED"
-NO_OPEN_ENV = "CODECITY_NO_OPEN"
+SUPERVISED_ENV = "CODEMETRO_SUPERVISED"
+NO_OPEN_ENV = "CODEMETRO_NO_OPEN"
 
 
 @dataclass
 class StopResult:
-    """Outcome of stopping tracked or orphaned CodeCity instances."""
+    """Outcome of stopping tracked or orphaned CodeMetro instances."""
 
     stopped_pids: list[int] = field(default_factory=list)
     foreign_ports: dict[int, list[tuple[int, str]]] = field(default_factory=dict)
@@ -165,9 +165,9 @@ def _listening_pids_for_port(port: int) -> list[int]:
     return sorted(pids)
 
 
-def _is_codecity_backend_cmd(cmd: str) -> bool:
+def _is_codemetro_backend_cmd(cmd: str) -> bool:
     low = cmd.lower()
-    return "codecity" in low and any(tok in low for tok in ("serve", "dev", "codecity.cli"))
+    return "codemetro" in low and any(tok in low for tok in ("serve", "dev", "codemetro.cli"))
 
 
 def _is_repo_frontend_cmd(
@@ -197,7 +197,7 @@ def _is_verified_tracked_pid(pid: int, role: str, frontend_dir: Path | None) -> 
         return False
     if role == "frontend":
         return _is_repo_frontend_cmd(pid, cmd, frontend_dir, allow_bun_wrapper=True)
-    return _is_codecity_backend_cmd(cmd)
+    return _is_codemetro_backend_cmd(cmd)
 
 
 def _signal_pid(pid: int, sig: int, *, use_pgroup: bool = False) -> None:
@@ -289,7 +289,7 @@ def stop_running_server(
     check_ports: bool = True,
     log: Callable[[str], None] | None = None,
 ) -> StopResult:
-    """Cleanly stop tracked or orphaned CodeCity instances without touching foreign processes."""
+    """Cleanly stop tracked or orphaned CodeMetro instances without touching foreign processes."""
     result = StopResult()
     fe_dir = (frontend_dir or default_frontend_dist().parent).resolve()
     my_pid = os.getpid()
@@ -314,7 +314,7 @@ def stop_running_server(
             and _pid_alive(old_pid)
             and _is_verified_tracked_pid(old_pid, "orchestrator", fe_dir)
         ):
-            _emit(f"Stopping previous CodeCity instance (PID {old_pid})...")
+            _emit(f"Stopping previous CodeMetro instance (PID {old_pid})...")
             _terminate_pid_targets([(old_pid, False)], force=force, timeout=timeout)
             result.stopped_pids.append(old_pid)
             seen.add(old_pid)
@@ -336,7 +336,7 @@ def stop_running_server(
 
         if orphan_children:
             pids_str = ", ".join(str(p) for p, _ in orphan_children)
-            _emit(f"Cleaning up orphaned CodeCity child process(es) (PID {pids_str})...")
+            _emit(f"Cleaning up orphaned CodeMetro child process(es) (PID {pids_str})...")
             result.stopped_pids.extend(
                 _terminate_pid_targets(orphan_children, force=force, timeout=timeout)
             )
@@ -363,7 +363,7 @@ def stop_running_server(
                     continue
                 cmd = _process_command(pid) or ""
                 is_ours = (
-                    _is_codecity_backend_cmd(cmd)
+                    _is_codemetro_backend_cmd(cmd)
                     if role == "backend"
                     else _is_repo_frontend_cmd(pid, cmd, fe_dir, allow_bun_wrapper=True)
                 )
@@ -375,7 +375,7 @@ def stop_running_server(
 
         if port_targets:
             pids_str = ", ".join(str(p) for p, _ in port_targets)
-            _emit(f"Stopping untracked CodeCity process(es) on target port(s) (PID {pids_str})...")
+            _emit(f"Stopping untracked CodeMetro process(es) on target port(s) (PID {pids_str})...")
             result.stopped_pids.extend(
                 _terminate_pid_targets(port_targets, force=force, timeout=timeout)
             )
@@ -533,7 +533,7 @@ def _should_open_browser(open_browser: bool) -> bool:
 def _format_foreign_port_error(port: int, owners: list[tuple[int, str]], flag: str) -> str:
     details = ", ".join(f"PID {pid} ({cmd})" for pid, cmd in owners)
     return (
-        f"Error: Port {port} is already in use by a non-CodeCity process: {details}. "
+        f"Error: Port {port} is already in use by a non-CodeMetro process: {details}. "
         f"Stop it or pass `{flag} <other-port>`."
     )
 
@@ -617,7 +617,7 @@ def run_dev_orchestrator(
 
     for check_port, flag in ((port, "--port"), (frontend_port, "--frontend-port")):
         if not is_port_available(host, check_port):
-            hint = "Run `codecity stop` or omit `--no-replace`." if not replace else ""
+            hint = "Run `codemetro stop` or omit `--no-replace`." if not replace else ""
             print(
                 f"Error: Port {check_port} on {host} is already in use. "
                 f"{hint} Or pass `{flag} <other-port>`.".strip(),
@@ -629,7 +629,7 @@ def run_dev_orchestrator(
         resolved_backend_cmd = [
             sys.executable,
             "-m",
-            "codecity.cli",
+            "codemetro.cli",
             "--data-dir",
             str(data_dir.resolve()),
             "serve",
@@ -705,13 +705,13 @@ def run_dev_orchestrator(
                 return 0
             rc = backend.poll()
             print(
-                f"Error: CodeCity backend failed to become healthy at {health_url}"
+                f"Error: CodeMetro backend failed to become healthy at {health_url}"
                 + (f" (exit code {rc})." if rc is not None else " (timed out)."),
                 file=sys.stderr,
             )
             return rc if (rc is not None and rc != 0) else 1
 
-        web_env = {**os.environ, "CODECITY_API_URL": f"http://{host}:{port}"}
+        web_env = {**os.environ, "CODEMETRO_API_URL": f"http://{host}:{port}"}
         frontend = _spawn_managed(resolved_frontend_cmd, cwd=fe_dir, env=web_env)
         children.append(frontend)
         state_payload["frontend_pid"] = frontend.pid
@@ -748,7 +748,8 @@ def run_dev_orchestrator(
                 f"  Studio UI (HMR): {studio_url}\n"
                 f"  Control Plane:   {api_url}\n"
                 f"  Auto-exit:       {auto_exit_note}\n"
-                f"  Press Ctrl+C to stop both servers (or run `bun run stop` / `codecity stop`).\n",
+                "  Press Ctrl+C to stop both servers "
+                "(or run `bun run stop` / `codemetro stop`).\n",
                 flush=True,
             )
 
@@ -767,13 +768,13 @@ def run_dev_orchestrator(
                 if api_rc == 0:
                     with write_lock:
                         print(
-                            "CodeCity backend exited cleanly — stopping frontend dev server...",
+                            "CodeMetro backend exited cleanly — stopping frontend dev server...",
                             flush=True,
                         )
                     return 0
                 with write_lock:
                     print(
-                        f"CodeCity backend exited unexpectedly (code {api_rc}) "
+                        f"CodeMetro backend exited unexpectedly (code {api_rc}) "
                         "— stopping frontend...",
                         file=sys.stderr,
                         flush=True,
@@ -790,7 +791,7 @@ def run_dev_orchestrator(
             time.sleep(0.1)
 
         with write_lock:
-            print("\nShutting down CodeCity dev servers...", flush=True)
+            print("\nShutting down CodeMetro dev servers...", flush=True)
         return 0
     finally:
         _shutdown_children(children, grace_timeout=grace_timeout, force_event=force_requested)

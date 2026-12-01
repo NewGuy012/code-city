@@ -1,1 +1,1 @@
-"""Test suite for CodeCity backend."""
+"""Test suite for CodeMetro backend."""

@@ -1,4 +1,4 @@
-"""Shared fixtures for CodeCity backend tests."""
+"""Shared fixtures for CodeMetro backend tests."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from codecity.analyzer.git_history import run_git
+from codemetro.analyzer.git_history import run_git
 
 
 def git_commit(

@@ -15,8 +15,8 @@ frontend/.vite/
 playwright-report/
 test-results/
 
-# Local CodeCity lakehouse data / exports
-.codecity/
+# Local CodeMetro data / exports
+.codemetro/
 *.ducklake
 *.ducklake.wal
 *.duckdb

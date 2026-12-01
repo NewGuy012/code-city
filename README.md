@@ -23,7 +23,7 @@
 ---
 
 > [!NOTE]
-> **Local-first by design:** `codecity serve` binds to `127.0.0.1`, stores HEAD bundles under `.codecity/`, and excludes sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`) from snippets, LLM calls, and static exports.
+> **Local-first by design:** `codemetro serve` binds to `127.0.0.1`, stores HEAD bundles under `.codemetro/`, and excludes sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`) from snippets, LLM calls, and static exports.
 
 ## Quickstart
 
@@ -35,13 +35,13 @@ uv sync --extra dev
 (cd frontend && bun install && bun run build)
 
 # 2. Analyze the current repo (HEAD) or a public Git URL
-uv run codecity analyze . --llm off
+uv run codemetro analyze . --llm off
 
 # 3. Launch locally (opens browser and auto-exits when the last tab closes)
 bun dev
 ```
 
-You can also serve the built UI directly from the Python stdlib server (`uv run codecity serve --open`) or export a zero-backend static bundle (`uv run codecity export <owner>/<repo> --out ./export-dist`).
+You can also serve the built UI directly from the Python stdlib server (`uv run codemetro serve --open`) or export a zero-backend static bundle (`uv run codemetro export <owner>/<repo> --out ./export-dist`).
 
 ## Features
 
@@ -56,16 +56,16 @@ You can also serve the built UI directly from the Python stdlib server (`uv run 
 
 ## CLI
 
-Data is stored under `.codecity/` by default (override with `--data-dir <path>`).
+Data is stored under `.codemetro/` by default (override with `--data-dir <path>`).
 
 | Command | Description |
 | :--- | :--- |
-| `codecity analyze <source>` | Analyze `HEAD` of a local path or Git URL (`--llm auto\|off`) |
-| `codecity list` | List analyzed repositories and line/station counts |
-| `codecity dev` | Start backend + Vite HMR UI (`bun dev`; auto-opens & auto-exits) |
-| `codecity serve` | Serve the built UI from the Python stdlib server (`--open`, `--auto-exit`) |
-| `codecity stop` | Stop a running local server (`bun run stop`, or via the header `⋯` menu) |
-| `codecity export <owner/repo>` | Export a zero-backend static site, `transit-map.svg`, and `badge.svg` |
+| `codemetro analyze <source>` | Analyze `HEAD` of a local path or Git URL (`--llm auto\|off`) |
+| `codemetro list` | List analyzed repositories and line/station counts |
+| `codemetro dev` | Start backend + Vite HMR UI (`bun dev`; auto-opens & auto-exits) |
+| `codemetro serve` | Serve the built UI from the Python stdlib server (`--open`, `--auto-exit`) |
+| `codemetro stop` | Stop a running local server (`bun run stop`, or via the header `⋯` menu) |
+| `codemetro export <owner/repo>` | Export a zero-backend static site, `transit-map.svg`, and `badge.svg` |
 
 ## Development
 

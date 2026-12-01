@@ -16,8 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from codecity.analyzer.pipeline import analyze_repository
-from codecity.storage.store import RepoStore
+from codemetro.analyzer.pipeline import analyze_repository
+from codemetro.storage.store import RepoStore
 
 
 def _bounded_int(lo: int, hi: int) -> Callable[[str], int]:
@@ -58,14 +58,14 @@ def _open_browser_when_healthy(url: str, shutdown_event: threading.Event) -> Non
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="codecity",
+        prog="codemetro",
         description="CodeMetro — Interactive Transit Map & Scrolly-Stepper codebase studio",
     )
     parser.add_argument(
         "--data-dir",
         type=Path,
         default=None,
-        help="Path to CodeMetro JSON store directory (default: .codecity/)",
+        help="Path to CodeMetro JSON store directory (default: .codemetro/)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -199,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "list":
         repos = store.list_repos()
         if not repos:
-            print("No repositories analyzed yet. Run `codecity analyze <path-or-url>`.")
+            print("No repositories analyzed yet. Run `codemetro analyze <path-or-url>`.")
             return 0
         for r in repos:
             print(
@@ -210,8 +210,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "serve":
-        from codecity.api.server import create_server
-        from codecity.dev_runner import (
+        from codemetro.api.server import create_server
+        from codemetro.dev_runner import (
             SUPERVISED_ENV,
             _format_foreign_port_error,
             _should_open_browser,
@@ -239,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
 
         if not supervised and not is_port_available(args.host, args.port):
-            hint = "Run `codecity stop` or omit `--no-replace`." if not args.replace else ""
+            hint = "Run `codemetro stop` or omit `--no-replace`." if not args.replace else ""
             print(
                 f"Error: Port {args.port} on {args.host} is already in use. "
                 f"{hint} Or pass `--port <other-port>`.".strip(),
@@ -303,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "dev":
-        from codecity.dev_runner import run_dev_orchestrator
+        from codemetro.dev_runner import run_dev_orchestrator
 
         return run_dev_orchestrator(
             data_dir=store.data_dir,
@@ -317,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.command == "stop":
-        from codecity.dev_runner import stop_running_server
+        from codemetro.dev_runner import stop_running_server
 
         res = stop_running_server(
             store.data_dir,
@@ -338,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "export":
-        from codecity.api.exporter import export_static_site
+        from codemetro.api.exporter import export_static_site
 
         if "/" not in args.target:
             print("Error: target must be in `owner/repo` format", file=sys.stderr)

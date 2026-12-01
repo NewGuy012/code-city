@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from codecity.fs_utils import find_bun, is_sensitive_file, safe_read_text
-from codecity.models import RepoSummary, TransitBundle
-from codecity.storage.store import RepoStore
+from codemetro.fs_utils import find_bun, is_sensitive_file, safe_read_text
+from codemetro.models import RepoSummary, TransitBundle
+from codemetro.storage.store import RepoStore
 
 
 @dataclass

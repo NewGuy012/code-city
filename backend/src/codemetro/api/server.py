@@ -18,13 +18,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from codecity.analyzer.git_history import resolve_git_repo
-from codecity.analyzer.llm_synthesizer import describe_llm_status
-from codecity.analyzer.pipeline import analyze_repository
-from codecity.analyzer.treesitter_core import detect_language
-from codecity.api.exporter import default_frontend_dist, export_static_site
-from codecity.fs_utils import MAX_ANALYZED_FILE_BYTES, is_sensitive_file, safe_repo_target
-from codecity.storage.store import RepoStore, infer_owner_repo, sanitize_identifier
+from codemetro.analyzer.git_history import resolve_git_repo
+from codemetro.analyzer.llm_synthesizer import describe_llm_status
+from codemetro.analyzer.pipeline import analyze_repository
+from codemetro.analyzer.treesitter_core import detect_language
+from codemetro.api.exporter import default_frontend_dist, export_static_site
+from codemetro.fs_utils import MAX_ANALYZED_FILE_BYTES, is_sensitive_file, safe_repo_target
+from codemetro.storage.store import RepoStore, infer_owner_repo, sanitize_identifier
 
 _LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
 _LOCAL_HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\]|testserver)(:\d+)?$", re.I)
@@ -636,7 +636,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
                 {
                     "detail": (
                         "Frontend build not found. Run `(cd frontend && bun run build)` "
-                        "or use `codecity dev`."
+                        "or use `codemetro dev`."
                     )
                 },
                 is_api=False,

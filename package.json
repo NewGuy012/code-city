@@ -1,9 +1,9 @@
 {
-  "name": "codecity",
+  "name": "codemetro",
   "private": true,
   "scripts": {
-    "dev": "uv run codecity dev",
-    "serve": "uv run codecity serve",
-    "stop": "uv run codecity stop"
+    "dev": "uv run codemetro dev",
+    "serve": "uv run codemetro serve",
+    "stop": "uv run codemetro stop"
   }
 }

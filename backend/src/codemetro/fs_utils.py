@@ -19,7 +19,7 @@ SKIP_DIRS = frozenset(
         "__pycache__",
         ".next",
         ".turbo",
-        ".codecity",
+        ".codemetro",
         ".pytest_cache",
         ".ruff_cache",
         "coverage",

@@ -8,14 +8,14 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from codecity.analyzer.treesitter_core import (
+from codemetro.analyzer.treesitter_core import (
     AstFileInfo,
     AstHttpCall,
     AstRouteHandler,
     normalize_http_path,
 )
-from codecity.fs_utils import iter_repo_files, safe_read_text
-from codecity.models import CallEdge, SymbolNode
+from codemetro.fs_utils import iter_repo_files, safe_read_text
+from codemetro.models import CallEdge, SymbolNode
 
 _TS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _MOD_LINE_RE = re.compile(r"^module\s+(\S+)")

@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "codecity"
+name = "codemetro"
 version = "0.1.0"
-description = "CodeMetro (codecity) — Interactive Transit Map & Scrolly-Stepper codebase onboarding studio"
+description = "CodeMetro — Interactive Transit Map & Scrolly-Stepper codebase onboarding studio"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -23,10 +23,10 @@ dev = [
 ]
 
 [project.scripts]
-codecity = "codecity.cli:main"
+codemetro = "codemetro.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["backend/src/codecity"]
+packages = ["backend/src/codemetro"]
 
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]

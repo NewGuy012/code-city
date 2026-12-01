@@ -1,4 +1,4 @@
-"""Atomic JSON bundle storage and repository catalog under `.codecity/`."""
+"""Atomic JSON bundle storage and repository catalog under `.codemetro/`."""
 
 from __future__ import annotations
 
@@ -9,15 +9,15 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from codecity.models import RepoSummary, TransitBundle
+from codemetro.models import RepoSummary, TransitBundle
 
 
 def default_data_dir() -> Path:
-    """Resolve the local `.codecity/` directory from `CODECITY_DATA_DIR` or cwd."""
-    env_dir = os.environ.get("CODECITY_DATA_DIR")
+    """Resolve the local `.codemetro/` directory from `CODEMETRO_DATA_DIR` or cwd."""
+    env_dir = os.environ.get("CODEMETRO_DATA_DIR")
     if env_dir:
         return Path(env_dir).expanduser().resolve()
-    return (Path.cwd() / ".codecity").resolve()
+    return (Path.cwd() / ".codemetro").resolve()
 
 
 def sanitize_identifier(raw: str) -> str:
@@ -79,7 +79,7 @@ class RepoStore:
         self.repos_dir.mkdir(parents=True, exist_ok=True)
 
     def bundle_path(self, owner: str, repo: str) -> Path:
-        """Return safe on-disk path `.codecity/repos/<owner>__<repo>.json`."""
+        """Return safe on-disk path `.codemetro/repos/<owner>__<repo>.json`."""
         o = sanitize_identifier(owner)
         r = sanitize_identifier(repo)
         cand = (self.repos_dir / f"{o}__{r}.json").resolve()
@@ -88,7 +88,7 @@ class RepoStore:
         return cand
 
     def save_bundle(self, bundle: TransitBundle) -> Path:
-        """Atomically persist `bundle` and update `.codecity/index.json`."""
+        """Atomically persist `bundle` and update `.codemetro/index.json`."""
         with self._lock:
             dest = self.bundle_path(bundle.repo.owner, bundle.repo.repo)
             _atomic_write_json(dest, bundle.to_dict())

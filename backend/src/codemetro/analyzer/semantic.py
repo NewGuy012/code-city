@@ -8,7 +8,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from codecity.fs_utils import safe_read_text
+from codemetro.fs_utils import safe_read_text
 
 _HTML_TAG_RE = re.compile(
     r"</?(?:div|p|a|img|h[1-6]|br|hr|span|strong|em|b|i|code|pre|ul|ol|li|table|thead|tbody|tr|td|th|center)\b[^>]*>",

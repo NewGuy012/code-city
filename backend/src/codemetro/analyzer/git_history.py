@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
-from codecity.models import GitSignals
+from codemetro.models import GitSignals
 
 BUGFIX_RE = re.compile(r"\b(fix|fixes|fixed|bug|hotfix|patch|crash|revert|error|issue)\b", re.I)
 MAX_COCHANGE_FILES_PER_COMMIT = 35
@@ -191,7 +191,7 @@ def parse_head_git_signals(
             f"-n{MAX_LOG_COMMITS}",
             "--no-renames",
             "--numstat",
-            "--format=__CODECITY_COMMIT__%H%x00%aI%x00%ae%x00%s",
+            "--format=__CODEMETRO_COMMIT__%H%x00%aI%x00%ae%x00%s",
         ],
         check=False,
     )
@@ -210,8 +210,8 @@ def parse_head_git_signals(
     cur_bugfix = False
 
     for line in log_proc.stdout.splitlines():
-        if line.startswith("__CODECITY_COMMIT__"):
-            parts = line.removeprefix("__CODECITY_COMMIT__").split("\x00", 3)
+        if line.startswith("__CODEMETRO_COMMIT__"):
+            parts = line.removeprefix("__CODEMETRO_COMMIT__").split("\x00", 3)
             if len(parts) < 4:
                 cur_sha = ""
                 cur_in_window = False

@@ -1,4 +1,4 @@
-"""Tests for single-command dev orchestrator, auto-cleanup, browser open, and `codecity stop`."""
+"""Tests for single-command dev orchestrator, auto-cleanup, browser open, and `codemetro stop`."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from codecity import dev_runner
-from codecity.api.server import pick_free_port as _pick_free_port
-from codecity.cli import _build_parser
-from codecity.cli import main as cli_main
+from codemetro import dev_runner
+from codemetro.api.server import pick_free_port as _pick_free_port
+from codemetro.cli import _build_parser
+from codemetro.cli import main as cli_main
 
 
 def _health_stub_code(
@@ -146,7 +146,7 @@ def test_preflight_errors_missing_bun_node_modules_and_foreign_port(
     assert rc == 1
     assert "bun install" in capsys.readouterr().err
 
-    # Foreign non-CodeCity listener on target port must NOT be killed
+    # Foreign non-CodeMetro listener on target port must NOT be killed
     foreign_port = _pick_free_port()
     free_fe_port = _pick_free_port()
     foreign_proc = subprocess.Popen(
@@ -206,7 +206,7 @@ def test_dev_orchestrator_auto_open_and_clean_backend_auto_exit(
     fe_pid = int(fe_pid_file.read_text())
     assert not dev_runner._pid_alive(fe_pid)
 
-    # CODECITY_NO_OPEN=1 suppresses browser auto-open
+    # CODEMETRO_NO_OPEN=1 suppresses browser auto-open
     opened_urls.clear()
     monkeypatch.setenv(dev_runner.NO_OPEN_ENV, "1")
     api_port2 = _pick_free_port()
@@ -276,7 +276,7 @@ def test_dev_orchestrator_signal_tears_down_process_groups_including_grandchildr
     runner_script = f"""
 from pathlib import Path
 import sys
-from codecity.dev_runner import run_dev_orchestrator
+from codemetro.dev_runner import run_dev_orchestrator
 rc = run_dev_orchestrator(
     data_dir=Path({str(data_dir)!r}),
     port={api_port},
@@ -324,13 +324,13 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
     data_dir = tmp_path / "lake"
     port = _pick_free_port()
 
-    # 1. Start Instance 1 (`codecity serve`)
+    # 1. Start Instance 1 (`codemetro serve`)
     env = {**os.environ, dev_runner.NO_OPEN_ENV: "1"}
     srv1 = subprocess.Popen(
         [
             sys.executable,
             "-m",
-            "codecity.cli",
+            "codemetro.cli",
             "--data-dir",
             str(data_dir),
             "serve",
@@ -373,7 +373,7 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
             [
                 sys.executable,
                 "-m",
-                "codecity.cli",
+                "codemetro.cli",
                 "--data-dir",
                 str(data_dir),
                 "serve",
@@ -392,7 +392,7 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
         state2 = dev_runner.read_runtime_state(data_dir)
         assert state2 is not None and state2["pid"] == srv2.pid
 
-        # 4. `codecity stop` cleanly stops Instance 2 and removes server.json
+        # 4. `codemetro stop` cleanly stops Instance 2 and removes server.json
         assert (
             cli_main(
                 [
@@ -410,12 +410,12 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
         assert srv2.wait(timeout=6.0) in (0, -signal.SIGTERM)
         assert not dev_runner.runtime_state_path(data_dir).exists()
 
-        # 5. Untracked orphaned `codecity serve` (no server.json) is still cleaned up via port check
+        # 5. Untracked orphaned `codemetro serve` (no server.json) cleaned via port check
         srv3 = subprocess.Popen(
             [
                 sys.executable,
                 "-m",
-                "codecity.cli",
+                "codemetro.cli",
                 "--data-dir",
                 str(data_dir),
                 "serve",
@@ -452,12 +452,12 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
         assert not dev_runner.runtime_state_path(data_dir).exists()
         assert dev_runner.is_port_available("127.0.0.1", port)
 
-        # 6. Completely untracked `codecity serve` (server.json deleted) cleaned via port inspection
+        # 6. Untracked `codemetro serve` (server.json deleted) cleaned via port inspection
         srv4 = subprocess.Popen(
             [
                 sys.executable,
                 "-m",
-                "codecity.cli",
+                "codemetro.cli",
                 "--data-dir",
                 str(data_dir),
                 "serve",

@@ -12,10 +12,10 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from codecity.analyzer.semantic import RepoDocsContext
-from codecity.fs_utils import is_sensitive_file
-from codecity.models import TransitLine
-from codecity.storage.llm_cache import LlmSummaryCache, hash_text, make_cache_key
+from codemetro.analyzer.semantic import RepoDocsContext
+from codemetro.fs_utils import is_sensitive_file
+from codemetro.models import TransitLine
+from codemetro.storage.llm_cache import LlmSummaryCache, hash_text, make_cache_key
 
 DEFAULT_LLAMACPP_URL = "http://127.0.0.1:8080"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
@@ -63,14 +63,14 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
 
 
 def _env_provider_mode() -> str:
-    raw = os.environ.get("CODECITY_LLM_PROVIDER", "auto").strip().lower()
+    raw = os.environ.get("CODEMETRO_LLM_PROVIDER", "auto").strip().lower()
     if raw in {"auto", "llamacpp", "openai_compat", "gemini", "off"}:
         return raw
     return "auto"
 
 
 def _llamacpp_url() -> str:
-    raw = os.environ.get("CODECITY_LLAMACPP_URL", DEFAULT_LLAMACPP_URL).strip().rstrip("/")
+    raw = os.environ.get("CODEMETRO_LLAMACPP_URL", DEFAULT_LLAMACPP_URL).strip().rstrip("/")
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return DEFAULT_LLAMACPP_URL
@@ -78,7 +78,7 @@ def _llamacpp_url() -> str:
 
 
 def _openai_base_url() -> str | None:
-    raw = os.environ.get("CODECITY_OPENAI_BASE_URL", "").strip().rstrip("/")
+    raw = os.environ.get("CODEMETRO_OPENAI_BASE_URL", "").strip().rstrip("/")
     if not raw:
         return None
     parsed = urllib.parse.urlsplit(raw)
@@ -88,12 +88,12 @@ def _openai_base_url() -> str | None:
 
 
 def _openai_api_key() -> str | None:
-    return os.environ.get("CODECITY_OPENAI_API_KEY", "").strip() or None
+    return os.environ.get("CODEMETRO_OPENAI_API_KEY", "").strip() or None
 
 
 def _openai_model() -> str:
     return (
-        os.environ.get("CODECITY_OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip()
+        os.environ.get("CODEMETRO_OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip()
         or DEFAULT_OPENAI_MODEL
     )
 
@@ -104,7 +104,7 @@ def _is_local_url(url: str) -> bool:
 
 
 def _gemini_api_key() -> str | None:
-    for key_name in ("CODECITY_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for key_name in ("CODEMETRO_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         val = os.environ.get(key_name, "").strip()
         if val:
             return val
@@ -113,21 +113,21 @@ def _gemini_api_key() -> str | None:
 
 def _gemini_model() -> str:
     return (
-        os.environ.get("CODECITY_GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
+        os.environ.get("CODEMETRO_GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
         or DEFAULT_GEMINI_MODEL
     )
 
 
 def _llamacpp_timeout() -> float:
     try:
-        return max(2.0, float(os.environ.get("CODECITY_LLAMACPP_TIMEOUT", "25")))
+        return max(2.0, float(os.environ.get("CODEMETRO_LLAMACPP_TIMEOUT", "25")))
     except ValueError:
         return 25.0
 
 
 def _remote_timeout() -> float:
     try:
-        return max(2.0, float(os.environ.get("CODECITY_LLM_TIMEOUT", "25")))
+        return max(2.0, float(os.environ.get("CODEMETRO_LLM_TIMEOUT", "25")))
     except ValueError:
         return 25.0
 
@@ -170,7 +170,7 @@ def probe_llamacpp(*, force: bool = False) -> tuple[bool, str | None]:
             if cached and (now - cached[0]) < _PROBE_TTL_SECONDS:
                 return cached[1], cached[2]
 
-    override_model = os.environ.get("CODECITY_LLAMACPP_MODEL", "").strip() or None
+    override_model = os.environ.get("CODEMETRO_LLAMACPP_MODEL", "").strip() or None
     health_status, health_data = _http_json(f"{base_url}/health", timeout=0.8)
     ready = health_status == 200 and (
         not isinstance(health_data, dict)

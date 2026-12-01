@@ -8,18 +8,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from codecity.analyzer.git_history import parse_head_git_signals, resolve_git_repo
-from codecity.analyzer.graph_builder import CodeGraph, build_code_graph
-from codecity.analyzer.journey_synthesizer import synthesize_journeys
-from codecity.analyzer.llm_synthesizer import enrich_journeys_with_llm
-from codecity.analyzer.semantic import (
+from codemetro.analyzer.git_history import parse_head_git_signals, resolve_git_repo
+from codemetro.analyzer.graph_builder import CodeGraph, build_code_graph
+from codemetro.analyzer.journey_synthesizer import synthesize_journeys
+from codemetro.analyzer.llm_synthesizer import enrich_journeys_with_llm
+from codemetro.analyzer.semantic import (
     RepoDocsContext,
     extract_repo_docs_context,
     match_doc_for_file,
 )
-from codecity.analyzer.treesitter_core import AstFileInfo, scan_worktree_ast
-from codecity.fs_utils import is_sensitive_file, safe_read_text
-from codecity.models import (
+from codemetro.analyzer.treesitter_core import AstFileInfo, scan_worktree_ast
+from codemetro.fs_utils import is_sensitive_file, safe_read_text
+from codemetro.models import (
     TRANSIT_SCHEMA_VERSION,
     FileEntry,
     GitSignals,
@@ -27,8 +27,8 @@ from codecity.models import (
     TransitBundle,
     TransitLine,
 )
-from codecity.storage.llm_cache import LlmSummaryCache
-from codecity.storage.store import RepoStore, infer_owner_repo
+from codemetro.storage.llm_cache import LlmSummaryCache
+from codemetro.storage.store import RepoStore, infer_owner_repo
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 

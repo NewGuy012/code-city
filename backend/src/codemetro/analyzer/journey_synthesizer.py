@@ -6,11 +6,11 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from codecity.analyzer.graph_builder import CodeGraph, EntrypointCandidate
-from codecity.analyzer.semantic import RepoDocsContext, match_doc_for_file
-from codecity.analyzer.treesitter_core import AstFileInfo
-from codecity.fs_utils import is_sensitive_file
-from codecity.models import (
+from codemetro.analyzer.graph_builder import CodeGraph, EntrypointCandidate
+from codemetro.analyzer.semantic import RepoDocsContext, match_doc_for_file
+from codemetro.analyzer.treesitter_core import AstFileInfo
+from codemetro.fs_utils import is_sensitive_file
+from codemetro.models import (
     LINE_PALETTE,
     CallEdge,
     CodeWindow,

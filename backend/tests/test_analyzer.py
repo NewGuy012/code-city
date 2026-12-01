@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from codecity.analyzer.git_history import parse_head_git_signals, resolve_git_repo
-from codecity.analyzer.graph_builder import build_code_graph
-from codecity.analyzer.pipeline import analyze_repository
-from codecity.analyzer.treesitter_core import (
+from codemetro.analyzer.git_history import parse_head_git_signals, resolve_git_repo
+from codemetro.analyzer.graph_builder import build_code_graph
+from codemetro.analyzer.pipeline import analyze_repository
+from codemetro.analyzer.treesitter_core import (
     analyze_file_ast,
     normalize_http_path,
     scan_worktree_ast,
 )
-from codecity.storage.store import RepoStore
+from codemetro.storage.store import RepoStore
 from tests.conftest import create_polyglot_fixture_repo, git_commit
 
 

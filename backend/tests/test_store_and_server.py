@@ -11,15 +11,15 @@ from pathlib import Path
 
 import pytest
 
-from codecity.analyzer import llm_synthesizer
-from codecity.analyzer.pipeline import analyze_repository
-from codecity.analyzer.semantic import RepoDocsContext
-from codecity.api.exporter import export_static_site
-from codecity.api.server import create_server, pick_free_port
-from codecity.fs_utils import safe_repo_target
-from codecity.models import CodeWindow, StationStop, TransitBundle, TransitLine
-from codecity.storage.llm_cache import LlmSummaryCache
-from codecity.storage.store import RepoStore
+from codemetro.analyzer import llm_synthesizer
+from codemetro.analyzer.pipeline import analyze_repository
+from codemetro.analyzer.semantic import RepoDocsContext
+from codemetro.api.exporter import export_static_site
+from codemetro.api.server import create_server, pick_free_port
+from codemetro.fs_utils import safe_repo_target
+from codemetro.models import CodeWindow, StationStop, TransitBundle, TransitLine
+from codemetro.storage.llm_cache import LlmSummaryCache
+from codemetro.storage.store import RepoStore
 from tests.conftest import create_polyglot_fixture_repo, git_commit
 
 
@@ -301,9 +301,9 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
             }
         return 0, None
 
-    monkeypatch.setenv("CODECITY_LLM_PROVIDER", "auto")
-    monkeypatch.setenv("CODECITY_OPENAI_BASE_URL", "https://open.example")
-    monkeypatch.setenv("CODECITY_OPENAI_MODEL", "qwen-2.5")
+    monkeypatch.setenv("CODEMETRO_LLM_PROVIDER", "auto")
+    monkeypatch.setenv("CODEMETRO_OPENAI_BASE_URL", "https://open.example")
+    monkeypatch.setenv("CODEMETRO_OPENAI_MODEL", "qwen-2.5")
     monkeypatch.setattr(llm_synthesizer, "_http_json", fake_openai_compat)
     llm_synthesizer.reset_probe_cache()
 
@@ -337,7 +337,7 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
     assert not any("chat/completions" in c for c in calls)
 
     # Hallucinated file_path mismatch is rejected cleanly
-    monkeypatch.delenv("CODECITY_OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("CODEMETRO_OPENAI_BASE_URL", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini")
     line.stops[0].title = "Original AST Title"
 
