@@ -18,6 +18,10 @@
     <a href="#development">Development</a>
   </p>
 
+  <p>
+    <img src="assets/screenshot.png" alt="CodeMetro Transit Map UI showing octilinear user journeys, HTTP seam pills, transfer hubs, and line cards" width="100%" />
+  </p>
+
 </div>
 
 ---
