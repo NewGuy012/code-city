@@ -20,7 +20,7 @@ export function DockedLineStrip({
 }: DockedLineStripProps) {
   const stops = line.stops;
   const maxIdx = Math.max(1, stops.length - 1);
-  const packetPct = stops.length > 1 ? (activeStepIndex / maxIdx) * 100 : 50;
+  const packetPct = stops.length > 1 ? (activeStepIndex / maxIdx) * 100 : 0;
 
   const intersectingByStation = new Map<string, TransitLine[]>();
   for (const st of stops) {
@@ -64,14 +64,13 @@ export function DockedLineStrip({
 
       {/* Center: Compact Live Schematic Strip */}
       <div className="relative flex-1 max-w-3xl mx-2 px-4 py-1">
-        {/* Track Line */}
-        <div className="relative h-7 flex items-center">
-          <div className="absolute left-3 right-3 h-1 rounded-full bg-slate-800" />
+        {/* Track Coordinate Frame */}
+        <div className="relative h-7 mx-3">
+          <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-slate-800" />
           <div
-            className="absolute left-3 h-1 rounded-full transition-all duration-300 ease-out"
+            className="absolute left-0 top-1/2 -translate-y-1/2 h-1 rounded-full transition-all duration-300 ease-out"
             style={{
-              width: `calc(${packetPct}% - 12px)`,
-              maxWidth: "calc(100% - 24px)",
+              width: `${packetPct}%`,
               backgroundColor: line.color,
             }}
           />
@@ -79,12 +78,9 @@ export function DockedLineStrip({
           {/* Gliding Packet Dot */}
           {stops.length > 0 && (
             <div
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 pointer-events-none z-10 transition-all duration-300 ease-out"
+              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 pointer-events-none z-20 transition-all duration-300 ease-out"
               style={{
-                left:
-                  stops.length > 1
-                    ? `calc(12px + (100% - 24px) * ${activeStepIndex / maxIdx})`
-                    : "50%",
+                left: stops.length > 1 ? `${packetPct}%` : "50%",
               }}
             >
               <span
@@ -95,59 +91,58 @@ export function DockedLineStrip({
           )}
 
           {/* Stations */}
-          <div className="relative z-10 w-full flex items-center justify-between">
-            {stops.map((st, idx) => {
-              const isActive = idx === activeStepIndex;
-              const isVisited = idx < activeStepIndex;
-              const hubs = intersectingByStation.get(st.id) ?? [];
+          {stops.map((st, idx) => {
+            const isActive = idx === activeStepIndex;
+            const isVisited = idx < activeStepIndex;
+            const hubs = intersectingByStation.get(st.id) ?? [];
+            const stationPct = stops.length > 1 ? (idx / maxIdx) * 100 : 50;
 
-              return (
-                <div key={st.id} className="relative flex flex-col items-center group">
-                  <button
-                    type="button"
-                    onClick={() => onSelectStep(idx)}
-                    title={`${idx + 1}. ${st.title} (${st.file_path})`}
-                    className={`relative flex items-center justify-center rounded-full transition-transform ${
-                      isActive ? "scale-125" : "hover:scale-110"
+            return (
+              <div
+                key={`${st.id}-${idx}`}
+                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-10 flex flex-col items-center group"
+                style={{ left: `${stationPct}%` }}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectStep(idx)}
+                  title={`${idx + 1}. ${st.title} (${st.file_path})`}
+                  className={`relative p-0 flex items-center justify-center rounded-full transition-transform ${
+                    isActive ? "scale-125" : "hover:scale-110"
+                  }`}
+                >
+                  <span
+                    className={`block rounded-full border-2 ${
+                      hubs.length > 0 ? "h-4 w-4" : "h-3 w-3"
                     }`}
-                  >
-                    <span
-                      className={`block rounded-full border-2 ${
-                        hubs.length > 0 ? "h-4 w-4" : "h-3 w-3"
-                      }`}
-                      style={{
-                        backgroundColor: isActive || isVisited ? line.color : "#070b14",
-                        borderColor: isActive
-                          ? "#ffffff"
-                          : hubs.length > 0
-                            ? "#e2e8f0"
-                            : line.color,
-                      }}
-                    />
-                  </button>
+                    style={{
+                      backgroundColor: isActive || isVisited ? line.color : "#070b14",
+                      borderColor: isActive ? "#ffffff" : hubs.length > 0 ? "#e2e8f0" : line.color,
+                    }}
+                  />
+                </button>
 
-                  {/* Transfer Hub Jump Pills */}
-                  {hubs.length > 0 && (
-                    <div className="absolute -bottom-4 flex items-center gap-0.5">
-                      {hubs.slice(0, 2).map((other) => (
-                        <button
-                          key={other.id}
-                          type="button"
-                          onClick={() => onHopToLine(other.id, st.id)}
-                          title={`Transfer Hub: switch to ${other.code} (${other.name})`}
-                          className="inline-flex items-center gap-0.5 rounded px-1 py-0 text-[9px] font-bold text-slate-950 shadow hover:brightness-110 transition"
-                          style={{ backgroundColor: other.color }}
-                        >
-                          <Repeat className="w-2 h-2" />
-                          {other.code}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                {/* Transfer Hub Jump Pills */}
+                {hubs.length > 0 && (
+                  <div className="absolute -bottom-4 flex items-center gap-0.5">
+                    {hubs.slice(0, 2).map((other) => (
+                      <button
+                        key={other.id}
+                        type="button"
+                        onClick={() => onHopToLine(other.id, st.id)}
+                        title={`Transfer Hub: switch to ${other.code} (${other.name})`}
+                        className="inline-flex items-center gap-0.5 rounded px-1 py-0 text-[9px] font-bold text-slate-950 shadow hover:brightness-110 transition"
+                        style={{ backgroundColor: other.color }}
+                      >
+                        <Repeat className="w-2 h-2" />
+                        {other.code}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
 
