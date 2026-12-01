@@ -23,7 +23,7 @@
 ---
 
 > [!NOTE]
-> **Local-first by design:** `codemetro serve` binds to `127.0.0.1`, stores HEAD bundles under `.codemetro/`, and excludes sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`) from snippets, LLM calls, and static exports.
+> **Local-first by design:** `codemetro serve` binds to `127.0.0.1` with localhost-only Host/Origin checks and CSP/frame guards, stores HEAD bundles under `.codemetro/`, excludes sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`) from AST scans, bundles, snippets, LLM calls, and static exports, and scrubs local paths from exported `repo.json`.
 
 ## Quickstart
 

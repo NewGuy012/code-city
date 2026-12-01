@@ -38,7 +38,7 @@ def create_polyglot_fixture_repo(repo_dir: Path) -> Path:
 
     (repo_dir / "pyproject.toml").write_text(
         '[project]\nname = "poly-city"\nversion = "0.1.0"\n'
-        'dependencies = ["fastapi>=0.115.0", "duckdb>=2.0.0"]\n'
+        'dependencies = ["fastapi>=0.115.0", "sqlalchemy>=2.0.0"]\n'
     )
     (repo_dir / "package.json").write_text(
         '{"name": "poly-ui", "dependencies": {"react": "19.3.1"}, '
