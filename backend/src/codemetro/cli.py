@@ -96,7 +96,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_dev = sub.add_parser(
         "dev",
-        help="Start stdlib backend + Vite HMR frontend together (single-command dev mode)",
+        help="Start stdlib backend + Bun HMR frontend together (single-command dev mode)",
     )
     _add_server_options(p_dev, open_default=True, auto_exit_default=True)
     p_dev.add_argument("--frontend-port", type=_bounded(int, 1, 65535), default=5173)

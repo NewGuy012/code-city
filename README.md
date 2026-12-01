@@ -52,7 +52,7 @@ You can also serve the built UI directly from the Python stdlib server (`uv run 
   - **Route Finder (`⌘K`)**: Traces the shortest call, import, or HTTP seam path between two files on the map.
   - **File Index**: Searchable drawer across all indexed files, symbols, and tests.
   - **Open in Editor**: Deep links to `VS Code` or `Cursor` (`⋯` menu) at the exact line.
-- **Lightweight Stack**: Uses `tree-sitter` + Python stdlib (`sqlite3`, `ThreadingHTTPServer`) on the backend and React + `lucide-react` + pure SVG on the frontend. Optional LLM narrative enrichment (`llama.cpp` → OpenAI-compatible → Gemini) falls back to deterministic AST summaries.
+- **Lightweight Stack**: Uses `tree-sitter` + Python stdlib (`sqlite3`, `ThreadingHTTPServer`) on the backend and React + pure SVG on the frontend (bundled and served with Bun + `tailwindcss`). Optional LLM narrative enrichment (`llama.cpp` → OpenAI-compatible → Gemini) falls back to deterministic AST summaries.
 
 ## CLI
 
@@ -62,7 +62,7 @@ Data is stored under `.codemetro/` by default (override with `--data-dir <path>`
 | :--- | :--- |
 | `codemetro analyze <source>` | Analyze `HEAD` of a local path or Git URL (`--llm auto\|off`) |
 | `codemetro list` | List analyzed repositories and line/station counts |
-| `codemetro dev` | Start backend + Vite HMR UI (`bun dev`; auto-opens & auto-exits) |
+| `codemetro dev` | Start backend + Bun HMR UI (`bun dev`; auto-opens & auto-exits) |
 | `codemetro serve` | Serve the built UI from the Python stdlib server (`--open`, `--auto-exit`) |
 | `codemetro stop` | Stop a running local server (`bun run stop`, or via the header `⋯` menu) |
 | `codemetro export <owner/repo>` | Export a zero-backend static site, `transit-map.svg`, and `badge.svg` |

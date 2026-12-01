@@ -148,7 +148,7 @@ def _is_codemetro_backend_cmd(cmd: str) -> bool:
 
 def _is_repo_frontend_cmd(pid: int, cmd: str, frontend_dir: Path | None) -> bool:
     low = cmd.lower()
-    if not ("vite" in low or "bun" in low) or frontend_dir is None:
+    if "bun" not in low or frontend_dir is None:
         return False
     fe_resolved = frontend_dir.resolve()
     if str(fe_resolved) in cmd:
@@ -549,7 +549,7 @@ def run_dev_orchestrator(
     frontend_cmd: list[str] | None = None,
     browser_opener: Callable[[str], Any] = webbrowser.open,
 ) -> int:
-    """Supervise stdlib backend + Vite HMR frontend with auto-cleanup, auto-open, and auto-exit."""
+    """Supervise stdlib backend + Bun HMR frontend with auto-cleanup, auto-open, and auto-exit."""
     fe_dir = (frontend_dir or default_frontend_dist().parent).resolve()
 
     if frontend_cmd is None:
@@ -579,7 +579,6 @@ def run_dev_orchestrator(
             host,
             "--port",
             str(frontend_port),
-            "--strictPort",
         ]
     else:
         resolved_frontend_cmd = list(frontend_cmd)
