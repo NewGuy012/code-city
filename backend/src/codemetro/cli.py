@@ -3,36 +3,21 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
 import signal
 import sys
 import threading
-import urllib.error
-import urllib.request
-import webbrowser
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from codemetro.analyzer.pipeline import analyze_repository
 from codemetro.storage.store import RepoStore
 
 
-def _bounded_int(lo: int, hi: int) -> Callable[[str], int]:
-    def _parse(raw: str) -> int:
-        val = int(raw)
-        if not (lo <= val <= hi):
-            raise argparse.ArgumentTypeError(f"must be between {lo} and {hi}")
-        return val
-
-    return _parse
-
-
-def _bounded_float(lo: float, hi: float) -> Callable[[str], float]:
-    def _parse(raw: str) -> float:
-        val = float(raw)
+def _bounded[TNum: (int, float)](kind: type[TNum], lo: TNum, hi: TNum) -> Callable[[str], TNum]:
+    def _parse(raw: str) -> TNum:
+        val = kind(raw)
         if not (lo <= val <= hi):
             raise argparse.ArgumentTypeError(f"must be between {lo:g} and {hi:g}")
         return val
@@ -40,20 +25,38 @@ def _bounded_float(lo: float, hi: float) -> Callable[[str], float]:
     return _parse
 
 
-def _open_browser_when_healthy(url: str, shutdown_event: threading.Event) -> None:
-    health_url = f"{url.rstrip('/')}/api/health"
-    for _ in range(150):
-        if shutdown_event.is_set():
-            return
-        try:
-            with urllib.request.urlopen(health_url, timeout=0.5) as resp:
-                if resp.status == 200:
-                    with contextlib.suppress(Exception):
-                        webbrowser.open(url)
-                    return
-        except (urllib.error.URLError, OSError, TimeoutError):
-            pass
-        shutdown_event.wait(0.1)
+def _add_server_options(
+    parser: argparse.ArgumentParser,
+    *,
+    open_default: bool,
+    auto_exit_default: bool,
+) -> None:
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=_bounded(int, 1, 65535), default=8787)
+    parser.add_argument(
+        "--open",
+        action=argparse.BooleanOptionalAction,
+        default=open_default,
+        help="Open Studio UI in default browser once healthy",
+    )
+    parser.add_argument(
+        "--auto-exit",
+        action=argparse.BooleanOptionalAction,
+        default=auto_exit_default,
+        help="Auto-exit after the last browser tab closes",
+    )
+    parser.add_argument(
+        "--auto-exit-grace",
+        type=_bounded(float, 0.1, 3600.0),
+        default=15.0,
+        help="Seconds to wait after last browser tab closes before auto-exiting (default: 15)",
+    )
+    parser.add_argument(
+        "--replace",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Automatically stop older CodeMetro instances before starting (default: enabled)",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -89,69 +92,19 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", help="List analyzed repositories in the store")
 
     p_serve = sub.add_parser("serve", help="Start stdlib HTTP Control Plane and built UI")
-    p_serve.add_argument("--host", default="127.0.0.1")
-    p_serve.add_argument("--port", type=_bounded_int(1, 65535), default=8787)
-    p_serve.add_argument(
-        "--open",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Open Studio UI in default browser once healthy (default: disabled)",
-    )
-    p_serve.add_argument(
-        "--auto-exit",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Auto-exit after the last browser tab closes (default: disabled)",
-    )
-    p_serve.add_argument(
-        "--auto-exit-grace",
-        type=_bounded_float(0.1, 3600.0),
-        default=15.0,
-        help="Seconds to wait after last browser tab closes before auto-exiting (default: 15)",
-    )
-    p_serve.add_argument(
-        "--replace",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Automatically stop an older CodeMetro instance before starting (default: enabled)",
-    )
+    _add_server_options(p_serve, open_default=False, auto_exit_default=False)
 
     p_dev = sub.add_parser(
         "dev",
         help="Start stdlib backend + Vite HMR frontend together (single-command dev mode)",
     )
-    p_dev.add_argument("--host", default="127.0.0.1")
-    p_dev.add_argument("--port", type=_bounded_int(1, 65535), default=8787)
-    p_dev.add_argument("--frontend-port", type=_bounded_int(1, 65535), default=5173)
-    p_dev.add_argument(
-        "--open",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Open Studio UI in default browser automatically (default: enabled)",
-    )
-    p_dev.add_argument(
-        "--auto-exit",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Auto-exit both servers after the last browser tab closes (default: enabled)",
-    )
-    p_dev.add_argument(
-        "--auto-exit-grace",
-        type=_bounded_float(0.1, 3600.0),
-        default=15.0,
-        help="Seconds to wait after last browser tab closes before auto-exiting (default: 15)",
-    )
-    p_dev.add_argument(
-        "--replace",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Automatically stop older CodeMetro instances before starting (default: enabled)",
-    )
+    _add_server_options(p_dev, open_default=True, auto_exit_default=True)
+    p_dev.add_argument("--frontend-port", type=_bounded(int, 1, 65535), default=5173)
 
     p_stop = sub.add_parser("stop", help="Stop a running local CodeMetro server/dev session")
     p_stop.add_argument("--host", default="127.0.0.1")
-    p_stop.add_argument("--port", type=_bounded_int(1, 65535), default=8787)
-    p_stop.add_argument("--frontend-port", type=_bounded_int(1, 65535), default=5173)
+    p_stop.add_argument("--port", type=_bounded(int, 1, 65535), default=8787)
+    p_stop.add_argument("--frontend-port", type=_bounded(int, 1, 65535), default=5173)
     p_stop.add_argument(
         "--force",
         action="store_true",
@@ -213,38 +166,21 @@ def main(argv: list[str] | None = None) -> int:
         from codemetro.api.server import create_server
         from codemetro.dev_runner import (
             SUPERVISED_ENV,
-            _format_foreign_port_error,
-            _should_open_browser,
-            is_port_available,
+            open_browser_when_healthy,
+            preflight_ports,
             remove_runtime_state_if_owner,
-            stop_running_server,
+            should_open_browser,
+            signal_handlers,
             write_runtime_state,
         )
 
         supervised = os.environ.get(SUPERVISED_ENV) == "1"
-        if not supervised and args.replace:
-            stop_res = stop_running_server(
-                store.data_dir,
-                host=args.host,
-                backend_port=args.port,
-                log=lambda m: print(m, flush=True),
-            )
-            if args.port in stop_res.foreign_ports:
-                print(
-                    _format_foreign_port_error(
-                        args.port, stop_res.foreign_ports[args.port], "--port"
-                    ),
-                    file=sys.stderr,
-                )
-                return 1
-
-        if not supervised and not is_port_available(args.host, args.port):
-            hint = "Run `codemetro stop` or omit `--no-replace`." if not args.replace else ""
-            print(
-                f"Error: Port {args.port} on {args.host} is already in use. "
-                f"{hint} Or pass `--port <other-port>`.".strip(),
-                file=sys.stderr,
-            )
+        if not supervised and preflight_ports(
+            store.data_dir,
+            host=args.host,
+            port_specs=((args.port, "backend", "--port"),),
+            replace=args.replace,
+        ):
             return 1
 
         shutdown_event = threading.Event()
@@ -258,48 +194,36 @@ def main(argv: list[str] | None = None) -> int:
         )
         my_pid = os.getpid()
 
-        prev_handlers: dict[int, Any] = {}
-
         def _handle_signal(_sig: int, _frame: object) -> None:
             server.request_shutdown()
 
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            try:
-                prev_handlers[sig] = signal.getsignal(sig)
-                signal.signal(sig, _handle_signal)
-            except (OSError, ValueError):
-                pass
-
-        if not supervised:
-            write_runtime_state(
-                store.data_dir,
-                {
-                    "pid": my_pid,
-                    "backend_pid": my_pid,
-                    "frontend_pid": None,
-                    "mode": "serve",
-                    "host": args.host,
-                    "port": args.port,
-                    "frontend_port": None,
-                    "started_at": datetime.now(UTC).isoformat(),
-                },
-            )
-            if _should_open_browser(args.open):
-                threading.Thread(
-                    target=_open_browser_when_healthy,
-                    args=(f"http://{args.host}:{args.port}", shutdown_event),
-                    daemon=True,
-                ).start()
-
-        try:
-            server.serve_forever(poll_interval=0.25)
-        finally:
-            server.close_resources()
-            for sig, prev in prev_handlers.items():
-                with contextlib.suppress(OSError, ValueError):
-                    signal.signal(sig, prev)
+        with signal_handlers((signal.SIGINT, signal.SIGTERM), _handle_signal):
             if not supervised:
-                remove_runtime_state_if_owner(store.data_dir, my_pid)
+                write_runtime_state(
+                    store.data_dir,
+                    {
+                        "pid": my_pid,
+                        "backend_pid": my_pid,
+                        "frontend_pid": None,
+                        "mode": "serve",
+                        "host": args.host,
+                        "port": args.port,
+                        "frontend_port": None,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    },
+                )
+                if should_open_browser(args.open):
+                    threading.Thread(
+                        target=open_browser_when_healthy,
+                        args=(f"http://{args.host}:{args.port}", shutdown_event),
+                        daemon=True,
+                    ).start()
+            try:
+                server.serve_forever(poll_interval=0.25)
+            finally:
+                server.close_resources()
+                if not supervised:
+                    remove_runtime_state_if_owner(store.data_dir, my_pid)
         return 0
 
     if args.command == "dev":

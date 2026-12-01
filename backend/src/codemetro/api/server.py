@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from codemetro.analyzer.git_history import resolve_git_repo
 from codemetro.analyzer.llm_synthesizer import describe_llm_status
 from codemetro.analyzer.pipeline import analyze_repository
 from codemetro.analyzer.treesitter_core import detect_language
@@ -26,11 +25,20 @@ from codemetro.api.exporter import default_frontend_dist, export_static_site
 from codemetro.fs_utils import MAX_ANALYZED_FILE_BYTES, is_sensitive_file, safe_repo_target
 from codemetro.storage.store import RepoStore, infer_owner_repo, sanitize_identifier
 
-_LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
-_LOCAL_HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\]|testserver)(:\d+)?$", re.I)
+_LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", re.I)
+_LOCAL_HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", re.I)
 _MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 _MAX_BODY_BYTES = 1024 * 1024
 _MAX_JOBS_RETAINED = 64
+_STATIC_CSP = (
+    "default-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
 
 _MIME_OVERRIDES = {
     ".js": "application/javascript; charset=utf-8",
@@ -59,7 +67,7 @@ class AnalyzeJob:
     status: str = "queued"
     events: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    cond: threading.Condition = field(default_factory=threading.Condition)
 
 
 @dataclass(frozen=True)
@@ -149,7 +157,7 @@ class TransitHTTPServer(ThreadingHTTPServer):
         with self.jobs_lock:
             snapshot = list(self.jobs.values())
         for job in snapshot:
-            with job.lock:
+            with job.cond:
                 if job.status in {"queued", "running"}:
                     return True
         return False
@@ -194,13 +202,15 @@ class TransitHTTPServer(ThreadingHTTPServer):
         repo_lock: threading.Lock,
     ) -> None:
         def on_prog(evt: dict[str, Any]) -> None:
-            with job.lock:
+            with job.cond:
                 job.events.append(evt)
+                job.cond.notify_all()
 
         try:
             with repo_lock:
-                with job.lock:
+                with job.cond:
                     job.status = "running"
+                    job.cond.notify_all()
                 bundle = analyze_repository(
                     source,
                     store=self.store,
@@ -210,7 +220,7 @@ class TransitHTTPServer(ThreadingHTTPServer):
                     llm_mode=llm_mode,
                     on_progress=on_prog,
                 )
-            with job.lock:
+            with job.cond:
                 job.status = "completed"
                 if not job.events or job.events[-1].get("stage") != "completed":
                     job.events.append(
@@ -225,16 +235,18 @@ class TransitHTTPServer(ThreadingHTTPServer):
                 else:
                     job.events[-1]["owner"] = bundle.repo.owner
                     job.events[-1]["repo"] = bundle.repo.repo
+                job.cond.notify_all()
         except Exception as exc:
             safe_err = (
                 str(exc).replace(str(self.store.data_dir), "<store>")[:240]
                 if isinstance(exc, (ValueError, FileNotFoundError))
                 else f"Analysis failed ({type(exc).__name__})"
             )
-            with job.lock:
+            with job.cond:
                 job.status = "failed"
                 job.error = safe_err
                 job.events.append({"stage": "error", "message": safe_err, "percent": 100.0})
+                job.cond.notify_all()
 
     def record_heartbeat(self, client_id: str, *, closing: bool = False) -> int:
         now = time.monotonic()
@@ -305,10 +317,18 @@ class TransitHTTPServer(ThreadingHTTPServer):
                 ):
                     self._schedule_auto_exit_locked(self.auto_exit_grace)
 
+    def _notify_all_jobs(self) -> None:
+        with self.jobs_lock:
+            jobs = list(self.jobs.values())
+        for job in jobs:
+            with job.cond:
+                job.cond.notify_all()
+
     def request_shutdown(self) -> None:
         self.shutdown_event.set()
         with self.presence_lock:
             self._cancel_auto_exit_locked()
+        self._notify_all_jobs()
         threading.Thread(target=self.shutdown, daemon=True).start()
 
     def close_resources(self) -> None:
@@ -318,6 +338,7 @@ class TransitHTTPServer(ThreadingHTTPServer):
         self.shutdown_event.set()
         with self.presence_lock:
             self._cancel_auto_exit_locked()
+        self._notify_all_jobs()
         self.job_pool.shutdown(wait=False, cancel_futures=True)
         self.server_close()
 
@@ -340,7 +361,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         if not host_hdr or not _LOCAL_HOST_RE.fullmatch(host_hdr):
             self._send_json(403, {"detail": "Untrusted Host header"}, is_api=True)
             return False
-        if method in _MUTATING_METHODS and path.startswith("/api/"):
+        if path.startswith("/api/"):
             origin = (self.headers.get("Origin") or "").strip()
             sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
             if sec_site == "cross-site" or (origin and not _LOCAL_ORIGIN_RE.match(origin)):
@@ -351,8 +372,9 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     def _write_common_headers(self, *, is_api: bool) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        if is_api:
-            self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Frame-Options", "DENY")
+        if not is_api:
+            self.send_header("Content-Security-Policy", _STATIC_CSP)
         allowed_origin = self._origin_header()
         if allowed_origin:
             self.send_header("Access-Control-Allow-Origin", allowed_origin)
@@ -426,6 +448,8 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
                         self._send_json(404, {"detail": str(exc).strip("'")})
                     except FileNotFoundError as exc:
                         self._send_json(404, {"detail": str(exc)})
+                    except Exception:
+                        self._send_json(500, {"detail": "Internal server error"})
                     return
             self._send_json(404, {"detail": "API endpoint not found"})
             return
@@ -485,9 +509,12 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"detail": "Repository not found"})
             return
 
-        repo_path = resolve_git_repo(summary.source, self.server.store.data_dir / "clones")
+        repo_path = Path(summary.source).resolve() if summary.source else None
+        if repo_path is None or not repo_path.is_dir():
+            self._send_json(404, {"detail": "Local repository worktree unavailable"})
+            return
         target = safe_repo_target(repo_path, rel_input)
-        rel = target.relative_to(repo_path.resolve()).as_posix()
+        rel = target.relative_to(repo_path).as_posix()
 
         if is_sensitive_file(rel):
             self._send_json(403, {"detail": "Sensitive files are excluded"})
@@ -543,7 +570,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         if job is None:
             self._send_json(404, {"detail": "Job not found"})
             return
-        with job.lock:
+        with job.cond:
             self._send_json(
                 200,
                 {
@@ -575,7 +602,13 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         cursor = 0
         try:
             while True:
-                with job.lock:
+                with job.cond:
+                    while (
+                        cursor >= len(job.events)
+                        and job.status not in {"completed", "failed"}
+                        and not self.server.shutdown_event.is_set()
+                    ):
+                        job.cond.wait(timeout=0.5)
                     batch = job.events[cursor:]
                     cursor = len(job.events)
                     done = job.status in {"completed", "failed"}
@@ -585,7 +618,6 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                 if done or self.server.shutdown_event.is_set():
                     break
-                time.sleep(0.1)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
@@ -626,7 +658,9 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     @_route("POST", "/api/shutdown")
     def _handle_shutdown(self, **_: Any) -> None:
         self._send_json(200, {"status": "shutting_down"})
-        threading.Timer(0.05, self.server.request_shutdown).start()
+        timer = threading.Timer(0.05, self.server.request_shutdown)
+        timer.daemon = True
+        timer.start()
 
     def _serve_static(self, req_path: str) -> None:
         dist_root = self.server.frontend_dist

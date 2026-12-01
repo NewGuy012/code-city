@@ -107,14 +107,15 @@ def test_stdlib_http_server_routes_sse_security_and_static_export(tmp_path: Path
         assert hdrs["x-content-type-options"] == "nosniff"
         assert json.loads(raw)["product"] == "CodeMetro"
 
-        spa_status, _, spa_raw = _http_req(f"{base}/lines/line_1")
+        spa_status, spa_hdrs, spa_raw = _http_req(f"{base}/lines/line_1")
         assert spa_status == 200 and b"CodeMetro" in spa_raw
+        assert spa_hdrs["x-frame-options"] == "DENY"
+        assert "frame-ancestors 'none'" in spa_hdrs["content-security-policy"]
 
         # Untrusted Host & cross-origin CSRF rejection
-        bad_host_status, _, _ = _http_req(
-            f"{base}/api/health", headers={"Host": "evil.example:8787"}
-        )
-        assert bad_host_status == 403
+        for bad_host in ("evil.example:8787", "testserver:80"):
+            assert _http_req(f"{base}/api/health", headers={"Host": bad_host})[0] == 403
+        assert _http_req(f"{base}/api/repos", headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
 
         csrf_status, _, _ = _http_req(
             f"{base}/api/analyze",
@@ -179,6 +180,7 @@ def test_stdlib_http_server_routes_sse_security_and_static_export(tmp_path: Path
         assert Path(exp_data["badge_path"]).is_file()
         exported_bundle = json.loads(Path(exp_data["repo_json_path"]).read_text(encoding="utf-8"))
         assert exported_bundle["bundled_sources"] is None
+        assert exported_bundle["repo"]["source"] == ""
 
         # CLI-style static export with --include-source keeps .env excluded
         out_inc = tmp_path / "export_inc"

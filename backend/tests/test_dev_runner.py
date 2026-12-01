@@ -320,13 +320,8 @@ sys.exit(rc)
             proc.wait()
 
 
-def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path) -> None:
-    data_dir = tmp_path / "lake"
-    port = _pick_free_port()
-
-    # 1. Start Instance 1 (`codemetro serve`)
-    env = {**os.environ, dev_runner.NO_OPEN_ENV: "1"}
-    srv1 = subprocess.Popen(
+def _spawn_serve(data_dir: Path, port: int, env: dict[str, str]) -> subprocess.Popen[str]:
+    return subprocess.Popen(
         [
             sys.executable,
             "-m",
@@ -344,6 +339,15 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
         text=True,
         env=env,
     )
+
+
+def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path) -> None:
+    data_dir = tmp_path / "catalog"
+    port = _pick_free_port()
+
+    # 1. Start Instance 1 (`codemetro serve`)
+    env = {**os.environ, dev_runner.NO_OPEN_ENV: "1"}
+    srv1 = _spawn_serve(data_dir, port, env)
     srv2: subprocess.Popen[str] | None = None
     srv3: subprocess.Popen[str] | None = None
     srv4: subprocess.Popen[str] | None = None
@@ -369,24 +373,7 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
         assert srv1.poll() is None
 
         # 3. Starting Instance 2 with default `--replace` automatically stops Instance 1
-        srv2 = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "codemetro.cli",
-                "--data-dir",
-                str(data_dir),
-                "serve",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            env=env,
-        )
+        srv2 = _spawn_serve(data_dir, port, env)
         assert srv1.wait(timeout=8.0) in (0, -signal.SIGTERM)
         assert _wait_health(port, timeout=15.0)
         state2 = dev_runner.read_runtime_state(data_dir)
@@ -410,27 +397,9 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
         assert srv2.wait(timeout=6.0) in (0, -signal.SIGTERM)
         assert not dev_runner.runtime_state_path(data_dir).exists()
 
-        # 5. Untracked orphaned `codemetro serve` (no server.json) cleaned via port check
-        srv3 = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "codemetro.cli",
-                "--data-dir",
-                str(data_dir),
-                "serve",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            env=env,
-        )
+        # 5. Untracked orphaned `codemetro serve` (dead orchestrator pid in server.json)
+        srv3 = _spawn_serve(data_dir, port, env)
         assert _wait_health(port, timeout=15.0)
-        # Simulate stale/missing server.json (e.g. dead orchestrator pid or deleted state file)
         dev_runner.write_runtime_state(
             data_dir,
             {
@@ -453,24 +422,7 @@ def test_auto_replace_older_instance_orphan_cleanup_and_cli_stop(tmp_path: Path)
         assert dev_runner.is_port_available("127.0.0.1", port)
 
         # 6. Untracked `codemetro serve` (server.json deleted) cleaned via port inspection
-        srv4 = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "codemetro.cli",
-                "--data-dir",
-                str(data_dir),
-                "serve",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            env=env,
-        )
+        srv4 = _spawn_serve(data_dir, port, env)
         assert _wait_health(port, timeout=15.0)
         dev_runner.runtime_state_path(data_dir).unlink(missing_ok=True)
         res_untracked = dev_runner.stop_running_server(

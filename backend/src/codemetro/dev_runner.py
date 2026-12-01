@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -15,14 +16,14 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from codemetro.api.exporter import default_frontend_dist
-from codemetro.fs_utils import find_bun
+from codemetro.fs_utils import atomic_write_json, find_bun
 
 SERVER_STATE_FILENAME = "server.json"
 SUPERVISED_ENV = "CODEMETRO_SUPERVISED"
@@ -56,12 +57,7 @@ def read_runtime_state(data_dir: Path) -> dict[str, Any] | None:
 
 def write_runtime_state(data_dir: Path, payload: dict[str, Any]) -> Path:
     """Atomically persist runtime metadata into `<data_dir>/server.json`."""
-    dest = runtime_state_path(data_dir)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, dest)
-    return dest
+    return atomic_write_json(runtime_state_path(data_dir), payload)
 
 
 def remove_runtime_state_if_owner(data_dir: Path, owner_pid: int) -> None:
@@ -73,6 +69,13 @@ def remove_runtime_state_if_owner(data_dir: Path, owner_pid: int) -> None:
     if state is None or state.get("pid") == owner_pid:
         with contextlib.suppress(OSError):
             path.unlink(missing_ok=True)
+
+
+def _run_probe(cmd: list[str], *, timeout: float = 3.0) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except Exception:
+        return None
 
 
 def _pid_alive(pid: int) -> bool:
@@ -87,72 +90,38 @@ def _pid_alive(pid: int) -> bool:
     except OSError:
         return False
     if os.name == "posix":
-        try:
-            proc = subprocess.run(
-                ["ps", "-p", str(pid), "-o", "stat="],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
+        proc = _run_probe(["ps", "-p", str(pid), "-o", "stat="], timeout=2.0)
+        if proc is not None:
             stat = proc.stdout.strip()
             if not stat or stat.startswith("Z"):
                 return False
-        except Exception:
-            pass
     return True
 
 
 def _process_command(pid: int) -> str | None:
     if pid <= 0 or os.name != "posix":
         return None
-    try:
-        proc = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        cmd = proc.stdout.strip()
-        return cmd or None
-    except Exception:
-        return None
+    proc = _run_probe(["ps", "-p", str(pid), "-o", "command="])
+    return (proc.stdout.strip() or None) if proc is not None else None
 
 
 def _process_cwd(pid: int) -> Path | None:
     if pid <= 0 or os.name != "posix" or not shutil.which("lsof"):
         return None
-    try:
-        proc = subprocess.run(
-            ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        for line in proc.stdout.splitlines():
-            if line.startswith("n") and len(line) > 1:
-                return Path(line[1:]).resolve()
-    except Exception:
-        pass
+    proc = _run_probe(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"])
+    if proc is None:
+        return None
+    for line in proc.stdout.splitlines():
+        if line.startswith("n") and len(line) > 1:
+            return Path(line[1:]).resolve()
     return None
 
 
 def _listening_pids_for_port(port: int) -> list[int]:
     if port <= 0 or os.name != "posix" or not shutil.which("lsof"):
         return []
-    try:
-        proc = subprocess.run(
-            ["lsof", "-nP", f"-tiTCP:{port}", "-sTCP:LISTEN"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-    except Exception:
-        return []
-    if proc.returncode != 0:
+    proc = _run_probe(["lsof", "-nP", f"-tiTCP:{port}", "-sTCP:LISTEN"])
+    if proc is None or proc.returncode != 0:
         return []
     my_pid = os.getpid()
     pids: set[int] = set()
@@ -166,21 +135,20 @@ def _listening_pids_for_port(port: int) -> list[int]:
 
 
 def _is_codemetro_backend_cmd(cmd: str) -> bool:
-    low = cmd.lower()
-    return "codemetro" in low and any(tok in low for tok in ("serve", "dev", "codemetro.cli"))
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        tokens = cmd.split()
+    low = [tok.lower() for tok in tokens]
+    has_cli = any(
+        tok == "codemetro.cli" or Path(tok).name in {"codemetro", "codemetro.exe"} for tok in low
+    )
+    return has_cli and any(tok in {"serve", "dev"} for tok in low)
 
 
-def _is_repo_frontend_cmd(
-    pid: int,
-    cmd: str,
-    frontend_dir: Path | None,
-    *,
-    allow_bun_wrapper: bool = False,
-) -> bool:
+def _is_repo_frontend_cmd(pid: int, cmd: str, frontend_dir: Path | None) -> bool:
     low = cmd.lower()
-    if not ("vite" in low or (allow_bun_wrapper and "bun" in low)):
-        return False
-    if frontend_dir is None:
+    if not ("vite" in low or "bun" in low) or frontend_dir is None:
         return False
     fe_resolved = frontend_dir.resolve()
     if str(fe_resolved) in cmd:
@@ -196,7 +164,7 @@ def _is_verified_tracked_pid(pid: int, role: str, frontend_dir: Path | None) -> 
     if not cmd:
         return False
     if role == "frontend":
-        return _is_repo_frontend_cmd(pid, cmd, frontend_dir, allow_bun_wrapper=True)
+        return _is_repo_frontend_cmd(pid, cmd, frontend_dir)
     return _is_codemetro_backend_cmd(cmd)
 
 
@@ -213,12 +181,30 @@ def _signal_pid(pid: int, sig: int, *, use_pgroup: bool = False) -> None:
             return
         except OSError:
             pass
-    try:
+    with contextlib.suppress(ProcessLookupError, OSError):
         os.kill(pid, sig)
-    except ProcessLookupError:
-        pass
-    except OSError:
-        pass
+
+
+def _wait_until(
+    predicate: Callable[[], bool],
+    *,
+    timeout: float,
+    interval: float = 0.05,
+    stop_event: threading.Event | None = None,
+    abort: Callable[[], bool] | None = None,
+) -> bool:
+    deadline = time.monotonic() + max(0.05, timeout)
+    while time.monotonic() < deadline:
+        if (stop_event is not None and stop_event.is_set()) or (abort is not None and abort()):
+            return False
+        if predicate():
+            return True
+        if stop_event is not None:
+            if stop_event.wait(interval):
+                return False
+        else:
+            time.sleep(interval)
+    return False
 
 
 def _terminate_pid_targets(
@@ -233,31 +219,27 @@ def _terminate_pid_targets(
     for pid, use_pgroup in targets:
         _signal_pid(pid, first_sig, use_pgroup=use_pgroup)
 
-    deadline = time.monotonic() + max(0.2, timeout)
-    while time.monotonic() < deadline:
-        if all(not _pid_alive(pid) for pid, _ in targets):
-            break
-        time.sleep(0.05)
+    _wait_until(lambda: all(not _pid_alive(p) for p, _ in targets), timeout=max(0.2, timeout))
 
     still_alive = [(pid, pg) for pid, pg in targets if _pid_alive(pid)]
     if still_alive and hasattr(signal, "SIGKILL"):
         for pid, use_pgroup in still_alive:
             _signal_pid(pid, signal.SIGKILL, use_pgroup=use_pgroup)
-        kill_deadline = time.monotonic() + 1.5
-        while time.monotonic() < kill_deadline:
-            if all(not _pid_alive(pid) for pid, _ in still_alive):
-                break
-            time.sleep(0.05)
+        _wait_until(lambda: all(not _pid_alive(p) for p, _ in still_alive), timeout=1.5)
 
     return [pid for pid, _ in targets]
 
 
+def _tcp_port_open(host: str, port: int, timeout: float = 0.2) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        return sock.connect_ex((host, port)) == 0
+
+
 def is_port_available(host: str, port: int) -> bool:
     """Return True if `host:port` is not currently accepting TCP connections and can be bound."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.2)
-        if probe.connect_ex((host, port)) == 0:
-            return False
+    if _tcp_port_open(host, port):
+        return False
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -265,16 +247,6 @@ def is_port_available(host: str, port: int) -> bool:
         except OSError:
             return False
     return True
-
-
-def _wait_ports_free(host: str, ports: list[int], timeout: float = 3.0) -> None:
-    if not ports:
-        return
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if all(is_port_available(host, p) for p in ports):
-            return
-        time.sleep(0.05)
 
 
 def stop_running_server(
@@ -319,7 +291,6 @@ def stop_running_server(
             result.stopped_pids.append(old_pid)
             seen.add(old_pid)
 
-        # Clean up any recorded child PIDs left behind if an earlier orchestrator was hard-killed
         orphan_children: list[tuple[int, bool]] = []
         for key, role in (("backend_pid", "backend"), ("frontend_pid", "frontend")):
             raw_child = state.get(key)
@@ -344,19 +315,17 @@ def stop_running_server(
         if old_pid and (not _pid_alive(old_pid) or old_pid in seen):
             remove_runtime_state_if_owner(data_dir, old_pid)
     else:
-        # Remove corrupted file if present
         state_path = runtime_state_path(data_dir)
         if state_path.exists():
             state_path.unlink(missing_ok=True)
 
     if check_ports:
         port_targets: list[tuple[int, bool]] = []
-        port_specs: list[tuple[int, str]] = []
-        if backend_port is not None:
-            port_specs.append((backend_port, "backend"))
-        if frontend_port is not None:
-            port_specs.append((frontend_port, "frontend"))
-
+        port_specs = [
+            (p, r)
+            for p, r in ((backend_port, "backend"), (frontend_port, "frontend"))
+            if p is not None
+        ]
         for port, role in port_specs:
             for pid in _listening_pids_for_port(port):
                 if pid in seen or pid == my_pid:
@@ -365,7 +334,7 @@ def stop_running_server(
                 is_ours = (
                     _is_codemetro_backend_cmd(cmd)
                     if role == "backend"
-                    else _is_repo_frontend_cmd(pid, cmd, fe_dir, allow_bun_wrapper=True)
+                    else _is_repo_frontend_cmd(pid, cmd, fe_dir)
                 )
                 if is_ours:
                     port_targets.append((pid, True))
@@ -384,9 +353,104 @@ def stop_running_server(
         {p for p in (*recorded_ports, backend_port, frontend_port) if p is not None}
     )
     if result.stopped_pids and ports_to_wait:
-        _wait_ports_free(host, ports_to_wait, timeout=3.0)
+        _wait_until(lambda: all(is_port_available(host, p) for p in ports_to_wait), timeout=3.0)
 
     return result
+
+
+def preflight_ports(
+    data_dir: Path,
+    *,
+    host: str,
+    port_specs: tuple[tuple[int, str, str], ...],
+    frontend_dir: Path | None = None,
+    replace: bool = True,
+    timeout: float = 5.0,
+) -> int:
+    """Stop older CodeMetro instances if `replace=True` and verify target ports are free."""
+    if replace:
+        be_port = next((p for p, role, _ in port_specs if role == "backend"), None)
+        fe_port = next((p for p, role, _ in port_specs if role == "frontend"), None)
+        stop_res = stop_running_server(
+            data_dir,
+            host=host,
+            backend_port=be_port,
+            frontend_port=fe_port,
+            frontend_dir=frontend_dir,
+            timeout=timeout,
+            log=lambda m: print(m, flush=True),
+        )
+        for check_port, _, flag in port_specs:
+            if check_port in stop_res.foreign_ports:
+                details = ", ".join(
+                    f"PID {pid} ({cmd})" for pid, cmd in stop_res.foreign_ports[check_port]
+                )
+                print(
+                    f"Error: Port {check_port} is already in use by a non-CodeMetro process: "
+                    f"{details}. Stop it or pass `{flag} <other-port>`.",
+                    file=sys.stderr,
+                )
+                return 1
+
+    for check_port, _, flag in port_specs:
+        if not is_port_available(host, check_port):
+            hint = "Run `codemetro stop` or omit `--no-replace`." if not replace else ""
+            print(
+                f"Error: Port {check_port} on {host} is already in use. "
+                f"{hint} Or pass `{flag} <other-port>`.".strip(),
+                file=sys.stderr,
+            )
+            return 1
+    return 0
+
+
+@contextlib.contextmanager
+def signal_handlers(
+    sigs: tuple[int, ...],
+    handler: Callable[[int, object], None],
+) -> Iterator[None]:
+    """Temporarily register `handler` for `sigs`, restoring previous handlers on exit."""
+    prev: dict[int, Any] = {}
+    for sig in sigs:
+        try:
+            prev[sig] = signal.getsignal(sig)
+            signal.signal(sig, handler)
+        except (OSError, ValueError):
+            pass
+    try:
+        yield
+    finally:
+        for sig, old in prev.items():
+            with contextlib.suppress(OSError, ValueError):
+                signal.signal(sig, old)
+
+
+def should_open_browser(open_browser: bool) -> bool:
+    """Return True if browser auto-open is enabled and not suppressed by `CODEMETRO_NO_OPEN`."""
+    if not open_browser:
+        return False
+    return os.environ.get(NO_OPEN_ENV, "").strip().lower() not in {"1", "true", "yes"}
+
+
+def _http_health_ok(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=0.5) as resp:
+            return resp.status == 200
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return False
+
+
+def open_browser_when_healthy(url: str, shutdown_event: threading.Event) -> None:
+    """Wait for `/api/health` on `url` and open it in the default browser."""
+    health_url = f"{url.rstrip('/')}/api/health"
+    if _wait_until(
+        lambda: _http_health_ok(health_url),
+        timeout=15.0,
+        interval=0.1,
+        stop_event=shutdown_event,
+    ):
+        with contextlib.suppress(Exception):
+            webbrowser.open(url)
 
 
 def _spawn_managed(
@@ -412,25 +476,14 @@ def _spawn_managed(
     return subprocess.Popen(cmd, **kwargs)
 
 
-def _terminate_child_group(proc: subprocess.Popen[str], *, force: bool = False) -> None:
+def _signal_child(proc: subprocess.Popen[str], *, force: bool) -> None:
     if proc.poll() is not None:
         return
     if os.name == "posix":
-        sig = signal.SIGKILL if force else signal.SIGTERM
-        try:
-            os.killpg(proc.pid, sig)
-            return
-        except ProcessLookupError:
-            return
-        except OSError:
-            pass
-    try:
-        if force:
-            proc.kill()
-        else:
-            proc.terminate()
-    except OSError:
-        pass
+        _signal_pid(proc.pid, signal.SIGKILL if force else signal.SIGTERM, use_pgroup=True)
+        return
+    with contextlib.suppress(OSError):
+        proc.kill() if force else proc.terminate()
 
 
 def _shutdown_children(
@@ -444,21 +497,17 @@ def _shutdown_children(
         return
     force_now = bool(force_event and force_event.is_set())
     for proc in active:
-        _terminate_child_group(proc, force=force_now)
+        _signal_child(proc, force=force_now)
 
     if not force_now:
-        deadline = time.monotonic() + max(0.2, grace_timeout)
-        while time.monotonic() < deadline:
-            if all(p.poll() is not None for p in active):
-                return
-            if force_event is not None and force_event.is_set():
-                break
-            time.sleep(0.05)
+        _wait_until(
+            lambda: all(p.poll() is not None for p in active),
+            timeout=max(0.2, grace_timeout),
+            abort=lambda: bool(force_event and force_event.is_set()),
+        )
 
     for proc in active:
-        if proc.poll() is None:
-            _terminate_child_group(proc, force=True)
-    for proc in active:
+        _signal_child(proc, force=True)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=2.0)
 
@@ -481,61 +530,6 @@ def _stream_child_output(
     finally:
         with contextlib.suppress(Exception):
             stream.close()
-
-
-def _wait_for_http_health(
-    url: str,
-    proc: subprocess.Popen[str],
-    stop_event: threading.Event,
-    *,
-    timeout: float = 20.0,
-) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if stop_event.is_set() or proc.poll() is not None:
-            return False
-        try:
-            with urllib.request.urlopen(url, timeout=0.5) as resp:
-                if resp.status == 200:
-                    return True
-        except (urllib.error.URLError, OSError, TimeoutError):
-            pass
-        time.sleep(0.1)
-    return False
-
-
-def _wait_for_tcp_port(
-    host: str,
-    port: int,
-    proc: subprocess.Popen[str],
-    stop_event: threading.Event,
-    *,
-    timeout: float = 20.0,
-) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if stop_event.is_set() or proc.poll() is not None:
-            return False
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.3)
-            if sock.connect_ex((host, port)) == 0:
-                return True
-        time.sleep(0.1)
-    return False
-
-
-def _should_open_browser(open_browser: bool) -> bool:
-    if not open_browser:
-        return False
-    return os.environ.get(NO_OPEN_ENV, "").strip().lower() not in {"1", "true", "yes"}
-
-
-def _format_foreign_port_error(port: int, owners: list[tuple[int, str]], flag: str) -> str:
-    details = ", ".join(f"PID {pid} ({cmd})" for pid, cmd in owners)
-    return (
-        f"Error: Port {port} is already in use by a non-CodeMetro process: {details}. "
-        f"Stop it or pass `{flag} <other-port>`."
-    )
 
 
 def run_dev_orchestrator(
@@ -590,40 +584,16 @@ def run_dev_orchestrator(
     else:
         resolved_frontend_cmd = list(frontend_cmd)
 
-    if replace:
-        stop_res = stop_running_server(
-            data_dir,
-            host=host,
-            backend_port=port,
-            frontend_port=frontend_port,
-            frontend_dir=fe_dir,
-            timeout=grace_timeout,
-            log=lambda m: print(m, flush=True),
-        )
-        if port in stop_res.foreign_ports:
-            print(
-                _format_foreign_port_error(port, stop_res.foreign_ports[port], "--port"),
-                file=sys.stderr,
-            )
-            return 1
-        if frontend_port in stop_res.foreign_ports:
-            print(
-                _format_foreign_port_error(
-                    frontend_port, stop_res.foreign_ports[frontend_port], "--frontend-port"
-                ),
-                file=sys.stderr,
-            )
-            return 1
-
-    for check_port, flag in ((port, "--port"), (frontend_port, "--frontend-port")):
-        if not is_port_available(host, check_port):
-            hint = "Run `codemetro stop` or omit `--no-replace`." if not replace else ""
-            print(
-                f"Error: Port {check_port} on {host} is already in use. "
-                f"{hint} Or pass `{flag} <other-port>`.".strip(),
-                file=sys.stderr,
-            )
-            return 1
+    port_specs = ((port, "backend", "--port"), (frontend_port, "frontend", "--frontend-port"))
+    if preflight_ports(
+        data_dir,
+        host=host,
+        port_specs=port_specs,
+        frontend_dir=fe_dir,
+        replace=replace,
+        timeout=grace_timeout,
+    ):
+        return 1
 
     if backend_cmd is None:
         resolved_backend_cmd = [
@@ -652,7 +622,6 @@ def run_dev_orchestrator(
 
     stop_requested = threading.Event()
     force_requested = threading.Event()
-    prev_handlers: dict[int, Any] = {}
 
     def _handle_signal(_signum: int, _frame: object) -> None:
         if stop_requested.is_set():
@@ -660,16 +629,9 @@ def run_dev_orchestrator(
         else:
             stop_requested.set()
 
-    handled_sigs = [signal.SIGINT, signal.SIGTERM]
-    if hasattr(signal, "SIGHUP"):
-        handled_sigs.append(signal.SIGHUP)
-    for sig in handled_sigs:
-        try:
-            prev_handlers[sig] = signal.getsignal(sig)
-            signal.signal(sig, _handle_signal)
-        except (OSError, ValueError):
-            pass
-
+    handled_sigs = (signal.SIGINT, signal.SIGTERM) + (
+        (signal.SIGHUP,) if hasattr(signal, "SIGHUP") else ()
+    )
     my_pid = os.getpid()
     state_payload: dict[str, Any] = {
         "pid": my_pid,
@@ -683,119 +645,119 @@ def run_dev_orchestrator(
     }
     write_runtime_state(data_dir, state_payload)
 
-    backend: subprocess.Popen[str] | None = None
-    frontend: subprocess.Popen[str] | None = None
     children: list[subprocess.Popen[str]] = []
+    with signal_handlers(handled_sigs, _handle_signal):
+        try:
+            api_env = {**os.environ, "PYTHONUNBUFFERED": "1", SUPERVISED_ENV: "1"}
+            backend = _spawn_managed(resolved_backend_cmd, env=api_env)
+            children.append(backend)
+            state_payload["backend_pid"] = backend.pid
+            write_runtime_state(data_dir, state_payload)
+            threading.Thread(
+                target=_stream_child_output,
+                args=(backend, api_prefix, write_lock),
+                daemon=True,
+            ).start()
 
-    try:
-        api_env = {**os.environ, "PYTHONUNBUFFERED": "1", SUPERVISED_ENV: "1"}
-        backend = _spawn_managed(resolved_backend_cmd, env=api_env)
-        children.append(backend)
-        state_payload["backend_pid"] = backend.pid
-        write_runtime_state(data_dir, state_payload)
-        threading.Thread(
-            target=_stream_child_output,
-            args=(backend, api_prefix, write_lock),
-            daemon=True,
-        ).start()
+            health_url = f"http://{host}:{port}/api/health"
+            if not _wait_until(
+                lambda: _http_health_ok(health_url),
+                timeout=ready_timeout,
+                interval=0.1,
+                stop_event=stop_requested,
+                abort=lambda: backend.poll() is not None,
+            ):
+                if stop_requested.is_set():
+                    return 0
+                rc = backend.poll()
+                print(
+                    f"Error: CodeMetro backend failed to become healthy at {health_url}"
+                    + (f" (exit code {rc})." if rc is not None else " (timed out)."),
+                    file=sys.stderr,
+                )
+                return rc if (rc is not None and rc != 0) else 1
 
-        health_url = f"http://{host}:{port}/api/health"
-        if not _wait_for_http_health(health_url, backend, stop_requested, timeout=ready_timeout):
-            if stop_requested.is_set():
-                return 0
-            rc = backend.poll()
-            print(
-                f"Error: CodeMetro backend failed to become healthy at {health_url}"
-                + (f" (exit code {rc})." if rc is not None else " (timed out)."),
-                file=sys.stderr,
+            web_env = {**os.environ, "CODEMETRO_API_URL": f"http://{host}:{port}"}
+            frontend = _spawn_managed(resolved_frontend_cmd, cwd=fe_dir, env=web_env)
+            children.append(frontend)
+            state_payload["frontend_pid"] = frontend.pid
+            write_runtime_state(data_dir, state_payload)
+            threading.Thread(
+                target=_stream_child_output,
+                args=(frontend, web_prefix, write_lock),
+                daemon=True,
+            ).start()
+
+            if not _wait_until(
+                lambda: _tcp_port_open(host, frontend_port, timeout=0.3),
+                timeout=ready_timeout,
+                interval=0.1,
+                stop_event=stop_requested,
+                abort=lambda: frontend.poll() is not None,
+            ):
+                if stop_requested.is_set():
+                    return 0
+                rc = frontend.poll()
+                print(
+                    f"Error: Frontend dev server failed to listen on http://{host}:{frontend_port}"
+                    + (f" (exit code {rc})." if rc is not None else " (timed out)."),
+                    file=sys.stderr,
+                )
+                return rc if (rc is not None and rc != 0) else 1
+
+            studio_url = f"http://{host}:{frontend_port}"
+            api_url = f"http://{host}:{port}"
+            auto_exit_note = (
+                f"enabled ({auto_exit_grace:g}s grace after last tab closes)"
+                if auto_exit
+                else "disabled"
             )
-            return rc if (rc is not None and rc != 0) else 1
+            with write_lock:
+                print(
+                    f"\nCodeMetro Dev Ready\n"
+                    f"  Studio UI (HMR): {studio_url}\n"
+                    f"  Control Plane:   {api_url}\n"
+                    f"  Auto-exit:       {auto_exit_note}\n"
+                    "  Press Ctrl+C to stop both servers "
+                    "(or run `bun run stop` / `codemetro stop`).\n",
+                    flush=True,
+                )
 
-        web_env = {**os.environ, "CODEMETRO_API_URL": f"http://{host}:{port}"}
-        frontend = _spawn_managed(resolved_frontend_cmd, cwd=fe_dir, env=web_env)
-        children.append(frontend)
-        state_payload["frontend_pid"] = frontend.pid
-        write_runtime_state(data_dir, state_payload)
-        threading.Thread(
-            target=_stream_child_output,
-            args=(frontend, web_prefix, write_lock),
-            daemon=True,
-        ).start()
-
-        if not _wait_for_tcp_port(
-            host, frontend_port, frontend, stop_requested, timeout=ready_timeout
-        ):
-            if stop_requested.is_set():
-                return 0
-            rc = frontend.poll()
-            print(
-                f"Error: Frontend dev server failed to listen on http://{host}:{frontend_port}"
-                + (f" (exit code {rc})." if rc is not None else " (timed out)."),
-                file=sys.stderr,
-            )
-            return rc if (rc is not None and rc != 0) else 1
-
-        studio_url = f"http://{host}:{frontend_port}"
-        api_url = f"http://{host}:{port}"
-        auto_exit_note = (
-            f"enabled ({auto_exit_grace:g}s grace after last tab closes)"
-            if auto_exit
-            else "disabled"
-        )
-        with write_lock:
-            print(
-                f"\nCodeMetro Dev Ready\n"
-                f"  Studio UI (HMR): {studio_url}\n"
-                f"  Control Plane:   {api_url}\n"
-                f"  Auto-exit:       {auto_exit_note}\n"
-                "  Press Ctrl+C to stop both servers "
-                "(or run `bun run stop` / `codemetro stop`).\n",
-                flush=True,
-            )
-
-        if _should_open_browser(open_browser):
-            try:
-                browser_opener(studio_url)
-            except Exception as exc:
-                with write_lock:
-                    print(
-                        f"Note: Could not auto-open browser ({exc}); open {studio_url}", flush=True
-                    )
-
-        while not stop_requested.is_set():
-            api_rc = backend.poll()
-            if api_rc is not None:
-                if api_rc == 0:
+            if should_open_browser(open_browser):
+                try:
+                    browser_opener(studio_url)
+                except Exception as exc:
                     with write_lock:
                         print(
-                            "CodeMetro backend exited cleanly — stopping frontend dev server...",
+                            f"Note: Could not auto-open browser ({exc}); open {studio_url}",
                             flush=True,
                         )
-                    return 0
-                with write_lock:
-                    print(
-                        f"CodeMetro backend exited unexpectedly (code {api_rc}) "
-                        "— stopping frontend...",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                return api_rc
 
-            web_rc = frontend.poll()
-            if web_rc is not None:
-                with write_lock:
-                    msg = f"Frontend dev server exited (code {web_rc}) — stopping backend..."
-                    print(msg, file=sys.stderr if web_rc != 0 else sys.stdout, flush=True)
-                return web_rc
+            while not stop_requested.is_set():
+                api_rc = backend.poll()
+                if api_rc is not None:
+                    with write_lock:
+                        msg = (
+                            "CodeMetro backend exited cleanly — stopping frontend dev server..."
+                            if api_rc == 0
+                            else f"CodeMetro backend exited unexpectedly (code {api_rc}) "
+                            "— stopping frontend..."
+                        )
+                        print(msg, file=sys.stderr if api_rc != 0 else sys.stdout, flush=True)
+                    return api_rc
 
-            time.sleep(0.1)
+                web_rc = frontend.poll()
+                if web_rc is not None:
+                    with write_lock:
+                        msg = f"Frontend dev server exited (code {web_rc}) — stopping backend..."
+                        print(msg, file=sys.stderr if web_rc != 0 else sys.stdout, flush=True)
+                    return web_rc
 
-        with write_lock:
-            print("\nShutting down CodeMetro dev servers...", flush=True)
-        return 0
-    finally:
-        _shutdown_children(children, grace_timeout=grace_timeout, force_event=force_requested)
-        for sig, handler in prev_handlers.items():
-            with contextlib.suppress(OSError, ValueError):
-                signal.signal(sig, handler)
-        remove_runtime_state_if_owner(data_dir, my_pid)
+                time.sleep(0.1)
+
+            with write_lock:
+                print("\nShutting down CodeMetro dev servers...", flush=True)
+            return 0
+        finally:
+            _shutdown_children(children, grace_timeout=grace_timeout, force_event=force_requested)
+            remove_runtime_state_if_owner(data_dir, my_pid)

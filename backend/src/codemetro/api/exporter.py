@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import json
 import math
 import shutil
 import subprocess
@@ -12,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from codemetro.fs_utils import find_bun, is_sensitive_file, safe_read_text
+from codemetro.fs_utils import atomic_write_json, find_bun, is_sensitive_file, safe_read_text
 from codemetro.models import RepoSummary, TransitBundle
 from codemetro.storage.store import RepoStore
 
@@ -255,8 +254,10 @@ def render_transit_map_svg(bundle: TransitBundle) -> str:
 
 
 def _prepare_export_bundle(bundle: TransitBundle, *, include_source: bool) -> dict[str, object]:
-    """Serialize `bundle` for static export, scrubbing sensitive paths and optional source."""
+    """Serialize `bundle` for static export, scrubbing local paths, sensitive files, and source."""
     payload = bundle.to_dict()
+    if isinstance(payload.get("repo"), dict):
+        payload["repo"]["source"] = ""
 
     # Defensively scrub any sensitive snippet in lines/local_stops
     for ln in payload.get("lines", []):
@@ -314,11 +315,7 @@ def export_static_site(
         data_dir.mkdir(parents=True, exist_ok=True)
 
         export_payload = _prepare_export_bundle(bundle, include_source=include_source)
-        repo_json_path = data_dir / "repo.json"
-        repo_json_path.write_text(
-            json.dumps(export_payload, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        atomic_write_json(data_dir / "repo.json", export_payload, indent=None)
 
         manifest = {
             "mode": "static",
@@ -330,10 +327,7 @@ def export_static_site(
             "data_file": "data/repo.json",
             "generated_at": datetime.now(UTC).isoformat(),
         }
-        (data_dir / "manifest.json").write_text(
-            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        atomic_write_json(data_dir / "manifest.json", manifest, indent=2)
         (bundle_dir / "badge.svg").write_text(
             render_badge_svg(bundle.repo),
             encoding="utf-8",
