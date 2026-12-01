@@ -45,8 +45,6 @@ SKIP_EXTENSIONS = frozenset(
         ".tar",
         ".gz",
         ".parquet",
-        ".ducklake",
-        ".duckdb",
         ".pyc",
         ".so",
         ".dylib",
