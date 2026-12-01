@@ -54,25 +54,34 @@ interface SegmentRef {
   segIdx: number;
   p0: Point;
   p1: Point;
-  corridorKey: string;
+  angleBucket: number;
+  perpDist: number;
 }
 
-function segmentCorridorKey(a: Point, b: Point): string {
+interface ShiftedSegment {
+  p0: Point;
+  p1: Point;
+  ux: number;
+  uy: number;
+  len: number;
+  off: number;
+}
+
+function segmentCorridorInfo(a: Point, b: Point): { angleBucket: number; perpDist: number } {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
-  if (len < 1e-3) return "zero";
+  if (len < 1e-3) return { angleBucket: -1, perpDist: 0 };
   // Quantize angle into 0, 45, 90, 135 deg buckets (undirected)
   let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
   deg = ((deg % 180) + 180) % 180;
   const bucket = Math.round(deg / 45) * 45;
-  const normBucket = bucket === 180 ? 0 : bucket;
-  const rad = (normBucket * Math.PI) / 180;
-  // Perpendicular distance from origin identifies collinear corridor
+  const angleBucket = bucket === 180 ? 0 : bucket;
+  const rad = (angleBucket * Math.PI) / 180;
+  // Perpendicular distance from origin identifies collinear corridor without rounding-boundary splits
   const nx = -Math.sin(rad);
   const ny = Math.cos(rad);
-  const distBucket = Math.round((a.x * nx + a.y * ny) / 4) * 4;
-  return `${normBucket}:${distBucket}`;
+  return { angleBucket, perpDist: a.x * nx + a.y * ny };
 }
 
 function segmentsOverlapAlongCorridor(a0: Point, a1: Point, b0: Point, b1: Point): boolean {
@@ -204,39 +213,162 @@ function progressForStation(polyline: Point[], target: Point): number {
   return cum[bestIdx] / total;
 }
 
+function pushUniquePoint(result: Point[], pt: Point): void {
+  const last = result[result.length - 1];
+  if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.5) {
+    result.push({ x: pt.x, y: pt.y });
+  }
+}
+
+function stepPoint(pt: Point, ux: number, uy: number, dist: number): Point {
+  return { x: pt.x + ux * dist, y: pt.y + uy * dist };
+}
+
+function appendNonCollinearCorner(
+  result: Point[],
+  cur: ShiftedSegment,
+  nxt: ShiftedSegment,
+  curStart: Point,
+  cross: number,
+): void {
+  // Intersect consecutive non-collinear shifted lines so diagonal/straight merges have no kinks or overshoots
+  const rx = nxt.p0.x - cur.p0.x;
+  const ry = nxt.p0.y - cur.p0.y;
+  const t1 = (rx * nxt.uy - ry * nxt.ux) / cross;
+  const inter = stepPoint(cur.p0, cur.ux, cur.uy, t1);
+  const alongCur = (inter.x - curStart.x) * cur.ux + (inter.y - curStart.y) * cur.uy;
+  const remNxt = (nxt.p1.x - inter.x) * nxt.ux + (nxt.p1.y - inter.y) * nxt.uy;
+  const shiftDist = Math.hypot(inter.x - cur.p1.x, inter.y - cur.p1.y);
+  const maxShift = Math.max(24, (Math.abs(cur.off) + Math.abs(nxt.off)) * 3);
+
+  if (alongCur >= -0.5 && remNxt > 0.5 && shiftDist <= maxShift) {
+    pushUniquePoint(result, inter);
+    return;
+  }
+
+  // If a very short stub segment would invert under intersection, bridge at 45 deg onto the valid segment
+  if (alongCur < -0.5) {
+    const para = (curStart.x - nxt.p0.x) * nxt.ux + (curStart.y - nxt.p0.y) * nxt.uy;
+    const closest = stepPoint(nxt.p0, nxt.ux, nxt.uy, para);
+    const perpDist = Math.hypot(closest.x - curStart.x, closest.y - curStart.y);
+    const landingT = para + perpDist;
+    if (perpDist > 0.5 && landingT < nxt.len - 0.5) {
+      pushUniquePoint(result, stepPoint(nxt.p0, nxt.ux, nxt.uy, landingT));
+      return;
+    }
+  } else if (remNxt <= 0.5) {
+    const paraEnd = (nxt.p1.x - cur.p0.x) * cur.ux + (nxt.p1.y - cur.p0.y) * cur.uy;
+    const closestEnd = stepPoint(cur.p0, cur.ux, cur.uy, paraEnd);
+    const perpEnd = Math.hypot(nxt.p1.x - closestEnd.x, nxt.p1.y - closestEnd.y);
+    const backPt = stepPoint(cur.p0, cur.ux, cur.uy, paraEnd - perpEnd);
+    const backAlong = (backPt.x - curStart.x) * cur.ux + (backPt.y - curStart.y) * cur.uy;
+    if (perpEnd > 0.5 && backAlong > 0.5) {
+      pushUniquePoint(result, backPt);
+      return;
+    }
+  }
+
+  pushUniquePoint(result, cur.p1);
+  pushUniquePoint(result, nxt.p0);
+}
+
+function appendCollinearRamp(
+  result: Point[],
+  cur: ShiftedSegment,
+  nxt: ShiftedSegment,
+  curStart: Point,
+): void {
+  const gap = Math.hypot(nxt.p0.x - cur.p1.x, nxt.p0.y - cur.p1.y);
+  const curAvail = (cur.p1.x - curStart.x) * cur.ux + (cur.p1.y - curStart.y) * cur.uy;
+  const canForward = nxt.len > gap + 0.5;
+  const canBackward = curAvail > gap + 0.5;
+
+  let backDist = 0;
+  let fwdDist = 0;
+  if (cur.off === 0 && canForward) {
+    fwdDist = gap;
+  } else if (nxt.off === 0 && canBackward) {
+    backDist = gap;
+  } else if (curAvail > gap * 0.5 + 0.5 && nxt.len > gap * 0.5 + 0.5) {
+    backDist = gap * 0.5;
+    fwdDist = gap * 0.5;
+  } else if (canForward) {
+    fwdDist = gap;
+  } else if (canBackward) {
+    backDist = gap;
+  }
+
+  pushUniquePoint(result, backDist > 0 ? stepPoint(cur.p1, cur.ux, cur.uy, -backDist) : cur.p1);
+  pushUniquePoint(result, fwdDist > 0 ? stepPoint(nxt.p0, nxt.ux, nxt.uy, fwdDist) : nxt.p0);
+}
+
+function joinShiftedSegments(shiftedSegs: ShiftedSegment[]): Point[] {
+  if (shiftedSegs.length === 0) return [];
+  const result: Point[] = [{ ...shiftedSegs[0].p0 }];
+
+  for (let i = 0; i < shiftedSegs.length - 1; i += 1) {
+    const cur = shiftedSegs[i];
+    const nxt = shiftedSegs[i + 1];
+    const curStart = result[result.length - 1];
+
+    if (Math.hypot(cur.p1.x - nxt.p0.x, cur.p1.y - nxt.p0.y) < 0.5) {
+      pushUniquePoint(result, cur.p1);
+      continue;
+    }
+
+    const cross = cur.ux * nxt.uy - cur.uy * nxt.ux;
+    const dot = cur.ux * nxt.ux + cur.uy * nxt.uy;
+
+    if (Math.abs(cross) > 1e-3) {
+      appendNonCollinearCorner(result, cur, nxt, curStart, cross);
+    } else if (dot > 0) {
+      appendCollinearRamp(result, cur, nxt, curStart);
+    } else {
+      pushUniquePoint(result, cur.p1);
+      pushUniquePoint(result, nxt.p0);
+    }
+  }
+
+  pushUniquePoint(result, shiftedSegs[shiftedSegs.length - 1].p1);
+  return expandOctilinearPoints(result);
+}
+
 function applyCorridorOffsets(polylines: Point[][]): Point[][] {
   const allSegs: SegmentRef[] = [];
   for (let lIdx = 0; lIdx < polylines.length; lIdx += 1) {
     const pts = polylines[lIdx];
     for (let sIdx = 0; sIdx < pts.length - 1; sIdx += 1) {
+      const info = segmentCorridorInfo(pts[sIdx], pts[sIdx + 1]);
       allSegs.push({
         lineIdx: lIdx,
         segIdx: sIdx,
         p0: pts[sIdx],
         p1: pts[sIdx + 1],
-        corridorKey: segmentCorridorKey(pts[sIdx], pts[sIdx + 1]),
+        angleBucket: info.angleBucket,
+        perpDist: info.perpDist,
       });
     }
   }
 
-  // Group overlapping segments sharing the same corridor key
-  const byCorridor = new Map<string, SegmentRef[]>();
+  // Group segments sharing the same quantized orientation bucket
+  const byAngle = new Map<number, SegmentRef[]>();
   for (const seg of allSegs) {
-    if (seg.corridorKey === "zero") continue;
-    const list = byCorridor.get(seg.corridorKey) ?? [];
+    if (seg.angleBucket < 0) continue;
+    const list = byAngle.get(seg.angleBucket) ?? [];
     list.push(seg);
-    byCorridor.set(seg.corridorKey, list);
+    byAngle.set(seg.angleBucket, list);
   }
 
   const segOffsets = new Map<string, number>();
-  for (const segs of byCorridor.values()) {
+  for (const segs of byAngle.values()) {
     if (segs.length < 2) continue;
-    // Cluster segments that actually overlap spatially
+    // Cluster segments that are collinear and overlap spatially
     for (const seg of segs) {
       const overlappingLines = new Set<number>([seg.lineIdx]);
       for (const other of segs) {
         if (
           other.lineIdx !== seg.lineIdx &&
+          Math.abs(other.perpDist - seg.perpDist) <= 2 &&
           segmentsOverlapAlongCorridor(seg.p0, seg.p1, other.p0, other.p1)
         ) {
           overlappingLines.add(other.lineIdx);
@@ -258,20 +390,23 @@ function applyCorridorOffsets(polylines: Point[][]): Point[][] {
 
   return polylines.map((pts, lIdx) => {
     if (pts.length <= 1) return pts;
-    const shiftedSegs: Array<{ p0: Point; p1: Point }> = [];
+    const shiftedSegs: ShiftedSegment[] = [];
     for (let sIdx = 0; sIdx < pts.length - 1; sIdx += 1) {
       const a = pts[sIdx];
       const b = pts[sIdx + 1];
-      const off = segOffsets.get(`${lIdx}:${sIdx}`) ?? 0;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const len = Math.hypot(dx, dy);
-      if (off === 0 || len < 1e-3) {
-        shiftedSegs.push({ p0: { ...a }, p1: { ...b } });
+      if (len < 1e-3) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const off = segOffsets.get(`${lIdx}:${sIdx}`) ?? 0;
+      if (off === 0) {
+        shiftedSegs.push({ p0: { ...a }, p1: { ...b }, ux, uy, len, off: 0 });
       } else {
         // Use canonical undirected normal so parallel lines offset consistently regardless of travel direction
-        let nx = -dy / len;
-        let ny = dx / len;
+        let nx = -uy;
+        let ny = ux;
         if (nx < -1e-6 || (Math.abs(nx) <= 1e-6 && ny < 0)) {
           nx = -nx;
           ny = -ny;
@@ -279,22 +414,16 @@ function applyCorridorOffsets(polylines: Point[][]): Point[][] {
         shiftedSegs.push({
           p0: { x: a.x + nx * off, y: a.y + ny * off },
           p1: { x: b.x + nx * off, y: b.y + ny * off },
+          ux,
+          uy,
+          len,
+          off,
         });
       }
     }
 
-    const result: Point[] = [shiftedSegs[0].p0];
-    for (let i = 0; i < shiftedSegs.length - 1; i += 1) {
-      const cur = shiftedSegs[i];
-      const nxt = shiftedSegs[i + 1];
-      if (Math.hypot(cur.p1.x - nxt.p0.x, cur.p1.y - nxt.p0.y) < 0.5) {
-        result.push(cur.p1);
-      } else {
-        result.push(cur.p1, nxt.p0);
-      }
-    }
-    result.push(shiftedSegs[shiftedSegs.length - 1].p1);
-    return expandOctilinearPoints(result);
+    if (shiftedSegs.length === 0) return pts;
+    return joinShiftedSegments(shiftedSegs);
   });
 }
 
