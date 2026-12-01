@@ -1,22 +1,13 @@
-import {
-  ChevronRight,
-  Download,
-  FolderTree,
-  GitFork,
-  Plus,
-  Power,
-  Route,
-  TrainFront,
-} from "lucide-react";
+import { Download, FolderTree, MoreHorizontal, Plus, Power, Route, TrainFront } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { AppMode } from "../data/apiClient";
-import type { EditorKind, HealthStatus, RepoSummary, TransitLine } from "../data/types";
+import type { EditorKind, HealthStatus, RepoSummary } from "../data/types";
 
 interface TopBarProps {
   mode: AppMode;
   health: HealthStatus | null;
   repos: RepoSummary[];
   activeRepo: RepoSummary | null;
-  activeLine: TransitLine | null;
   editor: EditorKind;
   exporting: boolean;
   onSelectRepo: (owner: string, repo: string) => void;
@@ -34,7 +25,6 @@ export function TopBar({
   health,
   repos,
   activeRepo,
-  activeLine,
   editor,
   exporting,
   onSelectRepo,
@@ -46,120 +36,114 @@ export function TopBar({
   onToggleEditor,
   onStopServer,
 }: TopBarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const repoKey = activeRepo ? `${activeRepo.owner}/${activeRepo.repo}` : "";
 
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [menuOpen]);
+
   return (
-    <header className="h-12 shrink-0 border-b border-slate-800/90 bg-slate-950/95 px-3 flex items-center justify-between gap-3 backdrop-blur-md z-30">
-      {/* Left: Brand, Repo Selector, Breadcrumb */}
-      <div className="flex items-center gap-2.5 min-w-0">
+    <header className="h-11 shrink-0 border-b border-slate-800/80 bg-slate-950/95 px-3 flex items-center justify-between gap-3 backdrop-blur-md z-30">
+      {/* Left: Brand + Repo Context */}
+      <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
           onClick={onGoOverview}
-          className="inline-flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-slate-900 transition shrink-0"
+          className="inline-flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-slate-900/80 transition shrink-0"
           title="Return to Overview Transit Map"
         >
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300">
-            <TrainFront className="w-4 h-4" />
+          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-cyan-500/15 border border-cyan-400/30 text-cyan-300">
+            <TrainFront className="w-3.5 h-3.5" />
           </span>
           <span className="font-bold tracking-tight text-sm text-white">CodeMetro</span>
         </button>
 
-        {mode === "static" ? (
-          <span className="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-            Static Export
+        {mode === "static" && (
+          <span className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 shrink-0">
+            Static
           </span>
-        ) : health?.llm_enabled ? (
-          <span
-            className="hidden xl:inline-flex items-center rounded-md bg-violet-500/15 border border-violet-500/30 px-2 py-0.5 text-[10px] font-medium text-violet-200"
-            title={`LLM: ${health.llm_provider} (${health.llm_model ?? "auto"})`}
-          >
-            LLM: {health.llm_provider}
-          </span>
-        ) : null}
+        )}
 
-        <div className="h-4 w-px bg-slate-800" />
-
-        {/* Repo Dropdown */}
-        {repos.length > 0 && mode === "live" ? (
-          <div className="flex items-center gap-1.5 min-w-0">
-            <GitFork className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <select
-              aria-label="Select repository"
-              value={repoKey}
-              onChange={(e) => {
-                const [o, r] = e.target.value.split("/");
-                if (o && r) onSelectRepo(o, r);
-              }}
-              className="rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-100 focus:border-cyan-500 focus:outline-none max-w-[200px] truncate"
-            >
-              {repos.map((r) => {
-                const slug = `${r.owner}/${r.repo}`;
-                return (
-                  <option key={slug} value={slug}>
-                    {slug}
-                  </option>
-                );
-              })}
-            </select>
-          </div>
-        ) : activeRepo ? (
-          <span className="font-mono text-xs text-slate-200 truncate">{repoKey}</span>
-        ) : null}
+        {(activeRepo || (repos.length > 0 && mode === "live")) && (
+          <>
+            <span className="text-slate-700 text-sm select-none shrink-0">/</span>
+            {repos.length > 1 && mode === "live" ? (
+              <select
+                aria-label="Select repository"
+                value={repoKey}
+                onChange={(e) => {
+                  const [o, r] = e.target.value.split("/");
+                  if (o && r) onSelectRepo(o, r);
+                }}
+                className="rounded-md border border-slate-800 bg-slate-900/70 px-2 py-1 text-xs font-mono text-slate-200 hover:border-slate-700 focus:border-cyan-500 focus:outline-none max-w-[200px] truncate"
+              >
+                {repos.map((r) => {
+                  const slug = `${r.owner}/${r.repo}`;
+                  return (
+                    <option key={slug} value={slug}>
+                      {slug}
+                    </option>
+                  );
+                })}
+              </select>
+            ) : activeRepo ? (
+              <span
+                className="font-mono text-xs text-slate-300 truncate max-w-[200px]"
+                title={repoKey}
+              >
+                {repoKey}
+              </span>
+            ) : null}
+          </>
+        )}
 
         {mode === "live" && (
           <button
             type="button"
             onClick={onOpenAnalyze}
-            className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 transition shrink-0"
+            aria-label="Analyze repository"
+            title="Analyze repository"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-900 hover:text-cyan-300 transition shrink-0"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Analyze Repo</span>
+            <Plus className="w-4 h-4" />
           </button>
-        )}
-
-        {/* Stage Breadcrumb */}
-        {activeRepo && (
-          <nav className="hidden md:flex items-center gap-1.5 text-xs text-slate-400 ml-1 min-w-0">
-            <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-            <button
-              type="button"
-              onClick={onGoOverview}
-              className={`hover:text-white transition truncate ${
-                activeLine ? "text-slate-400" : "text-slate-100 font-semibold"
-              }`}
-            >
-              Overview Map
-            </button>
-            {activeLine && (
-              <>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-100 font-medium truncate max-w-[240px]">
-                  <span
-                    className="h-2 w-2 rounded-full shrink-0"
-                    style={{ backgroundColor: activeLine.color }}
-                  />
-                  <span className="font-bold">{activeLine.code}</span>
-                  <span className="truncate">{activeLine.name}</span>
-                </span>
-              </>
-            )}
-          </nav>
         )}
       </div>
 
-      {/* Right: Toolkit Actions */}
+      {/* Right: Primary Navigation Tools + Overflow Settings */}
       <div className="flex items-center gap-1.5 shrink-0">
         {activeRepo && (
           <>
             <button
               type="button"
               onClick={onOpenRouteFinder}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-600 hover:text-white transition"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-slate-700 hover:bg-slate-900 hover:text-white transition"
               title="A -> B Route Finder (⌘K)"
             >
               <Route className="w-3.5 h-3.5 text-cyan-400" />
               <span className="hidden sm:inline">Route Finder</span>
-              <kbd className="hidden lg:inline-block rounded bg-slate-800 px-1 py-0.5 text-[10px] font-mono text-slate-400">
+              <kbd className="hidden lg:inline-block rounded bg-slate-800/90 px-1 py-0.5 text-[10px] font-mono text-slate-400">
                 ⌘K
               </kbd>
             </button>
@@ -167,58 +151,106 @@ export function TopBar({
             <button
               type="button"
               onClick={onOpenFileIndex}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-600 hover:text-white transition"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-slate-700 hover:bg-slate-900 hover:text-white transition"
               title="Station Yard / File Index"
             >
               <FolderTree className="w-3.5 h-3.5 text-amber-400" />
               <span className="hidden sm:inline">File Index</span>
             </button>
-
-            {mode === "live" && (
-              <button
-                type="button"
-                onClick={onExport}
-                disabled={exporting}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-600 hover:text-white disabled:opacity-50 transition"
-                title="Export zero-backend static bundle"
-              >
-                <Download className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden md:inline">{exporting ? "Exporting..." : "Export"}</span>
-              </button>
-            )}
           </>
         )}
 
-        {/* Editor Deep Link Toggle */}
-        <div
-          className="hidden sm:inline-flex items-center rounded-md border border-slate-700/80 bg-slate-900 p-0.5 text-[11px]"
-          title="Preferred editor for Open in Editor deep links"
-        >
-          {(["vscode", "cursor"] as const).map((ed) => (
-            <button
-              key={ed}
-              type="button"
-              onClick={() => onToggleEditor(ed)}
-              className={`rounded px-2 py-0.5 font-medium transition ${
-                editor === ed ? "bg-slate-700 text-white" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {ed === "vscode" ? "VS Code" : "Cursor"}
-            </button>
-          ))}
-        </div>
-
-        {mode === "live" && (
+        <div className="relative" ref={menuRef}>
           <button
             type="button"
-            onClick={onStopServer}
-            className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition"
-            title="Stop local CodeMetro server"
+            onClick={() => setMenuOpen((v) => !v)}
+            aria-label="More options"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            title="Settings & actions"
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-md border transition ${
+              menuOpen
+                ? "border-slate-700 bg-slate-800 text-white"
+                : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:bg-slate-900 hover:text-white"
+            }`}
           >
-            <Power className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Stop</span>
+            <MoreHorizontal className="w-4 h-4" />
           </button>
-        )}
+
+          {menuOpen && (
+            <div
+              role="menu"
+              className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-800 bg-slate-950/95 p-1.5 shadow-2xl backdrop-blur-md z-50"
+            >
+              <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                <span className="text-[11px] font-medium text-slate-400">Open in</span>
+                <div className="inline-flex items-center rounded-md border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
+                  {(["vscode", "cursor"] as const).map((ed) => (
+                    <button
+                      key={ed}
+                      type="button"
+                      onClick={() => onToggleEditor(ed)}
+                      className={`rounded px-2 py-0.5 font-medium transition ${
+                        editor === ed
+                          ? "bg-slate-700 text-white"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {ed === "vscode" ? "VS Code" : "Cursor"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {mode === "live" && (
+                <>
+                  <div className="my-1 h-px bg-slate-800/80" />
+                  {activeRepo && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={exporting}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExport();
+                      }}
+                      className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-900 disabled:opacity-50 transition"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>{exporting ? "Exporting..." : "Export static bundle"}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onStopServer();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-rose-300/90 hover:bg-rose-500/10 hover:text-rose-200 transition"
+                  >
+                    <Power className="w-3.5 h-3.5 shrink-0" />
+                    <span>Stop local server</span>
+                  </button>
+
+                  {health?.llm_enabled && (
+                    <>
+                      <div className="my-1 h-px bg-slate-800/80" />
+                      <div
+                        className="px-2 py-1 text-[11px] text-slate-500 truncate"
+                        title={`LLM: ${health.llm_provider} (${health.llm_model ?? "auto"})`}
+                      >
+                        LLM: {health.llm_provider}
+                        {health.llm_model ? ` · ${health.llm_model}` : ""}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

@@ -127,10 +127,10 @@ export function SpotlightCodePane({
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#080d18] border-l border-slate-800/90 overflow-hidden">
+    <div className="h-full w-full min-w-0 flex flex-col bg-[#080d18] border-l border-slate-800/90 overflow-hidden">
       {/* Code Header */}
       <div className="shrink-0 border-b border-slate-800/90 bg-slate-950/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex items-center gap-2">
+        <div className="min-w-0 max-w-full flex items-center gap-2">
           <FileCode2 className="w-4 h-4 text-cyan-400 shrink-0" />
           <div className="min-w-0">
             <div className="text-xs font-semibold text-white truncate">{targetTitle}</div>
@@ -144,12 +144,12 @@ export function SpotlightCodePane({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
           {snippet && fullSource && !fullSource.is_excerpt && (
             <button
               type="button"
               onClick={() => setViewFullFile((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:text-white transition"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:text-white transition"
               title={viewFullFile ? "Show focused snippet" : "Expand full file"}
             >
               {viewFullFile ? (
@@ -169,7 +169,7 @@ export function SpotlightCodePane({
           <button
             type="button"
             onClick={() => onToggleBlastRadius(targetFile)}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium transition ${
               isBlastActive
                 ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
                 : "border-slate-700/80 bg-slate-900 text-slate-300 hover:text-white"
@@ -188,7 +188,7 @@ export function SpotlightCodePane({
             type="button"
             onClick={handleCopy}
             disabled={!activeContent}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-40 transition"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-40 transition"
             title="Copy visible code"
           >
             {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
@@ -197,7 +197,7 @@ export function SpotlightCodePane({
 
           <a
             href={editorUri}
-            className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 transition"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 transition"
             title={`Open ${targetFile}:${highlightStart} in ${editor === "vscode" ? "VS Code" : "Cursor"}`}
           >
             <ExternalLink className="w-3 h-3" />
@@ -232,7 +232,7 @@ export function SpotlightCodePane({
       )}
 
       {/* Spotlighted Source Code Body */}
-      <div className="flex-1 overflow-auto metro-scrollbar p-2 font-mono text-[12.5px] leading-[1.6]">
+      <div className="flex-1 min-w-0 overflow-auto metro-scrollbar p-2 font-mono text-[12.5px] leading-[1.6]">
         {!activeContent ? (
           <div className="p-6 text-center text-xs text-slate-400">
             {sourceError || "Loading source code..."}

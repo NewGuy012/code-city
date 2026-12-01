@@ -63,7 +63,7 @@ export function ScrollyStepper({
     const el = cardRefs.current[activeStepIndex];
     if (el) {
       ignoreObserverUntilRef.current = performance.now() + 500;
-      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
     }
   }, [activeStepIndex, line.id]);
 
@@ -112,21 +112,23 @@ export function ScrollyStepper({
   return (
     <div
       ref={scrollContainerRef}
-      className="h-full overflow-y-auto metro-scrollbar px-4 py-4 space-y-3 bg-[#070b14]"
+      className="h-full min-w-0 overflow-y-auto overflow-x-hidden metro-scrollbar px-4 py-4 space-y-3 bg-[#070b14]"
     >
       {/* Line Header Card */}
-      <div className="rounded-xl border border-slate-800/90 bg-slate-900/60 p-3.5">
-        <div className="flex items-center gap-2">
+      <div className="min-w-0 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3.5">
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
           <span
-            className="rounded-md px-2 py-0.5 text-xs font-extrabold text-slate-950"
+            className="rounded-md px-2 py-0.5 text-xs font-extrabold text-slate-950 shrink-0"
             style={{ backgroundColor: line.color }}
           >
             {line.code}
           </span>
-          <h2 className="text-sm font-bold text-white">{line.name}</h2>
+          <h2 className="text-sm font-bold text-white min-w-0 break-words">{line.name}</h2>
         </div>
-        <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">{line.summary}</p>
-        <div className="mt-2 text-[11px] font-mono text-cyan-300/90">Trigger: {line.trigger}</div>
+        <p className="mt-1.5 text-xs text-slate-300 leading-relaxed break-words">{line.summary}</p>
+        <div className="mt-2 text-[11px] font-mono text-cyan-300/90 break-words">
+          Trigger: {line.trigger}
+        </div>
       </div>
 
       {/* Express Stop Cards */}
@@ -137,7 +139,7 @@ export function ScrollyStepper({
         const roleCls = ROLE_STYLES[stop.role] ?? ROLE_STYLES.service;
 
         return (
-          <div key={`${stop.id}-${idx}`} className="space-y-2">
+          <div key={`${stop.id}-${idx}`} className="space-y-2 min-w-0">
             <div
               ref={(el) => {
                 cardRefs.current[idx] = el;
@@ -147,7 +149,7 @@ export function ScrollyStepper({
                 lastProgrammaticStepRef.current = -1;
                 onStepVisibleOrClick(idx, false);
               }}
-              className={`rounded-xl border p-4 cursor-pointer transition-all ${
+              className={`min-w-0 rounded-xl border p-4 cursor-pointer transition-all ${
                 isActive
                   ? "bg-slate-900/95 shadow-xl"
                   : "border-slate-800/80 bg-slate-900/45 opacity-80 hover:opacity-100 hover:border-slate-700"
@@ -162,18 +164,20 @@ export function ScrollyStepper({
               }
             >
               {/* Station Title & Role */}
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap min-w-0">
                     <span
                       className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold text-slate-950 shrink-0"
                       style={{ backgroundColor: line.color }}
                     >
                       {idx + 1}
                     </span>
-                    <h3 className="text-sm font-semibold text-white truncate">{stop.title}</h3>
+                    <h3 className="text-sm font-semibold text-white min-w-0 truncate">
+                      {stop.title}
+                    </h3>
                     <span
-                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${roleCls}`}
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0 ${roleCls}`}
                     >
                       {stop.role}
                     </span>
@@ -208,25 +212,27 @@ export function ScrollyStepper({
               </div>
 
               {/* In -> Does -> Out Telemetry Grid */}
-              <div className="mt-3 rounded-lg border border-slate-800/90 bg-slate-950/70 p-2.5 grid grid-cols-[52px_1fr] gap-x-2 gap-y-1 text-xs">
+              <div className="mt-3 rounded-lg border border-slate-800/90 bg-slate-950/70 p-2.5 grid grid-cols-[52px_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
                 <span className="font-mono text-[10.5px] font-bold uppercase text-cyan-400">
                   In
                 </span>
-                <span className="text-slate-200">{stop.input_summary}</span>
+                <span className="min-w-0 break-words text-slate-200">{stop.input_summary}</span>
 
                 <span className="font-mono text-[10.5px] font-bold uppercase text-emerald-400">
                   Does
                 </span>
-                <span className="text-slate-200">{stop.transform_summary}</span>
+                <span className="min-w-0 break-words text-slate-200">{stop.transform_summary}</span>
 
                 <span className="font-mono text-[10.5px] font-bold uppercase text-amber-400">
                   Out
                 </span>
-                <span className="text-slate-200">{stop.output_summary}</span>
+                <span className="min-w-0 break-words text-slate-200">{stop.output_summary}</span>
               </div>
 
               {/* Walkthrough Narrative */}
-              <p className="mt-2.5 text-xs leading-relaxed text-slate-300">{stop.narrative}</p>
+              <p className="mt-2.5 text-xs leading-relaxed text-slate-300 break-words">
+                {stop.narrative}
+              </p>
 
               {/* Git Signals Strip */}
               {(stop.git_signals.churn_90d > 0 ||
@@ -266,7 +272,7 @@ export function ScrollyStepper({
                         e.stopPropagation();
                         onInspectFile(cf);
                       }}
-                      className="inline-flex items-center gap-1 rounded bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300 border border-slate-800 hover:border-cyan-500/40 hover:text-cyan-200 transition"
+                      className="inline-flex max-w-full truncate items-center gap-1 rounded bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300 border border-slate-800 hover:border-cyan-500/40 hover:text-cyan-200 transition"
                       title={`Co-changed frequently with ${stop.file_path}`}
                     >
                       co-change: {cf.split("/").pop()}
@@ -284,15 +290,17 @@ export function ScrollyStepper({
                       e.stopPropagation();
                       toggleLocals(stop.id);
                     }}
-                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300 hover:text-white transition"
+                    className="inline-flex max-w-full items-center gap-1.5 text-left text-[11px] font-medium text-slate-300 hover:text-white transition"
                   >
                     {localsExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     )}
-                    <Layers className="w-3 h-3 text-cyan-400" />
-                    <span>Local Stops ({stop.local_stops.length} helpers / models / tests)</span>
+                    <Layers className="w-3 h-3 text-cyan-400 shrink-0" />
+                    <span className="min-w-0 break-words">
+                      Local Stops ({stop.local_stops.length} helpers / models / tests)
+                    </span>
                   </button>
 
                   {localsExpanded && (
@@ -307,25 +315,25 @@ export function ScrollyStepper({
                               e.stopPropagation();
                               onSelectLocalStop(idx, ls);
                             }}
-                            className={`w-full text-left rounded-lg border px-2.5 py-2 transition flex items-start justify-between gap-2 ${
+                            className={`w-full min-w-0 text-left rounded-lg border px-2.5 py-2 transition flex items-start justify-between gap-2 ${
                               isLocalActive
                                 ? "border-cyan-400/60 bg-cyan-500/15"
                                 : "border-slate-800 bg-slate-950/80 hover:border-slate-700"
                             }`}
                           >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                 {ls.relation === "test" && (
                                   <TestTube2 className="w-3 h-3 text-emerald-400 shrink-0" />
                                 )}
-                                <span className="font-mono text-[11px] font-semibold text-white truncate">
+                                <span className="font-mono text-[11px] font-semibold text-white min-w-0 truncate">
                                   {ls.name}
                                 </span>
-                                <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[9.5px] font-medium uppercase text-slate-300">
+                                <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[9.5px] font-medium uppercase text-slate-300 shrink-0">
                                   {RELATION_LABELS[ls.relation] ?? ls.relation}
                                 </span>
                               </div>
-                              <div className="mt-0.5 text-[11px] text-slate-400 line-clamp-1">
+                              <div className="mt-0.5 text-[11px] text-slate-400 truncate">
                                 {ls.file_path} — {ls.summary}
                               </div>
                             </div>
@@ -343,9 +351,9 @@ export function ScrollyStepper({
 
             {/* Transition Connector to Next Station */}
             {stop.edge_to_next && idx < line.stops.length - 1 && (
-              <div className="flex items-center gap-2 pl-5 py-0.5 text-[11px] font-mono text-slate-400">
+              <div className="flex items-center gap-2 pl-5 py-0.5 text-[11px] font-mono text-slate-400 min-w-0">
                 <ArrowDown className="w-3.5 h-3.5 shrink-0" style={{ color: line.color }} />
-                <span className="rounded-md border border-slate-800 bg-slate-950/90 px-2 py-0.5 text-cyan-300/90">
+                <span className="min-w-0 break-words rounded-md border border-slate-800 bg-slate-950/90 px-2 py-0.5 text-cyan-300/90">
                   {stop.edge_to_next}
                 </span>
               </div>

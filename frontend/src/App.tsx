@@ -367,7 +367,6 @@ export default function App() {
         health={health}
         repos={repos}
         activeRepo={bundle?.repo ?? null}
-        activeLine={activeLine}
         editor={editor}
         exporting={exporting}
         onSelectRepo={(o, r) => void loadRepo(o, r)}
@@ -435,7 +434,7 @@ export default function App() {
             />
 
             <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-              <div className="w-full lg:w-[46%] h-1/2 lg:h-full min-h-0">
+              <div className="w-full lg:w-[46%] lg:shrink-0 h-1/2 lg:h-full min-w-0 min-h-0 overflow-hidden">
                 <ScrollyStepper
                   line={activeLine}
                   activeStepIndex={activeStepIndex}
@@ -451,7 +450,7 @@ export default function App() {
                 />
               </div>
 
-              <div className="flex-1 h-1/2 lg:h-full min-h-0">
+              <div className="flex-1 h-1/2 lg:h-full min-w-0 min-h-0 overflow-hidden">
                 <SpotlightCodePane
                   bundle={bundle}
                   mode={mode}

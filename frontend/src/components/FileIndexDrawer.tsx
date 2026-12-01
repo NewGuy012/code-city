@@ -155,7 +155,7 @@ export function FileIndexDrawer({
 
         {/* Split Body: File List + Quick Code Preview */}
         <div className="flex-1 min-h-0 flex">
-          <div className="w-full md:w-[44%] border-r border-slate-800 overflow-y-auto metro-scrollbar divide-y divide-slate-800/60">
+          <div className="w-full md:w-[44%] md:shrink-0 min-w-0 border-r border-slate-800 overflow-y-auto overflow-x-hidden metro-scrollbar divide-y divide-slate-800/60">
             {filteredFiles.map((f) => {
               const isSelected = selectedFile?.file_path === f.file_path;
               const isBlast = blastRadius?.targetFile === f.file_path;
@@ -239,7 +239,7 @@ export function FileIndexDrawer({
             )}
           </div>
 
-          <div className="hidden md:flex flex-1 min-w-0">
+          <div className="hidden md:flex flex-1 min-w-0 overflow-hidden">
             {selectedFile ? (
               <SpotlightCodePane
                 bundle={bundle}
