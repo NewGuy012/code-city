@@ -8,6 +8,8 @@ export type LocalRelation = "helper" | "data_model" | "test" | "callee";
 
 export type EditorKind = "vscode" | "cursor";
 
+export type MapLens = "flow" | "hotspots" | "bus_factor" | "tests";
+
 export interface GitSignals {
   churn_90d: number;
   bugfix_commits_90d: number;
@@ -181,4 +183,37 @@ export interface RouteResult {
   toFile: string;
   directed: boolean;
   hops: RouteHop[];
+}
+
+export interface RepoDiffPayload {
+  available: boolean;
+  reason?: string;
+  base: string;
+  resolved_base: string;
+  branch: string;
+  head_sha: string;
+  analyzed_sha: string;
+  is_stale: boolean;
+  suggested_bases: string[];
+  changed_files: string[];
+}
+
+export interface DiffImpactResult {
+  changedFiles: string[];
+  indexedChangedFiles: string[];
+  unindexedChangedFiles: string[];
+  impactedUpstreamFiles: string[];
+  affectedLineIds: string[];
+  affectedHubIds: string[];
+  linkedTests: string[];
+}
+
+export interface StationMetricSummary {
+  filePath: string;
+  churn90d: number;
+  bugfix90d: number;
+  authors90d: number;
+  testCount: number;
+  hotspotScore: number;
+  isSingleAuthor: boolean;
 }

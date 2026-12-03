@@ -1,4 +1,12 @@
-import type { BlastRadiusResult, CallEdge, RouteHop, RouteResult, TransitBundle } from "./types";
+import type {
+  BlastRadiusResult,
+  CallEdge,
+  DiffImpactResult,
+  RouteHop,
+  RouteResult,
+  StationMetricSummary,
+  TransitBundle,
+} from "./types";
 
 function bfsDepths(
   start: string,
@@ -100,6 +108,108 @@ export function computeBlastRadius(
     upstreamFiles,
     downstreamFiles,
     affectedLineIds,
+    linkedTests: Array.from(tests).sort(),
+  };
+}
+
+/**
+ * Compute normalized churn, bus-factor, and linked-test coverage metrics per file.
+ */
+export function computeStationMetrics(bundle: TransitBundle): Record<string, StationMetricSummary> {
+  const { testLinksByTarget } = buildFileAdjacency(bundle);
+  const signalsByFile = new Map(bundle.files.map((fe) => [fe.file_path, fe.git_signals]));
+
+  for (const line of bundle.lines) {
+    for (const stop of line.stops) {
+      if (!signalsByFile.has(stop.file_path)) {
+        signalsByFile.set(stop.file_path, stop.git_signals);
+      }
+    }
+  }
+
+  let maxHeat = 1;
+  for (const sig of signalsByFile.values()) {
+    const heat = sig.churn_90d + sig.bugfix_commits_90d * 2;
+    if (heat > maxHeat) maxHeat = heat;
+  }
+
+  const out: Record<string, StationMetricSummary> = {};
+  for (const [filePath, sig] of signalsByFile.entries()) {
+    const rawHeat = sig.churn_90d + sig.bugfix_commits_90d * 2;
+    out[filePath] = {
+      filePath,
+      churn90d: sig.churn_90d,
+      bugfix90d: sig.bugfix_commits_90d,
+      authors90d: sig.distinct_authors_90d,
+      testCount: testLinksByTarget.get(filePath)?.size ?? 0,
+      hotspotScore: rawHeat > 0 ? Math.min(1, rawHeat / maxHeat) : 0,
+      isSingleAuthor: sig.distinct_authors_90d === 1,
+    };
+  }
+  return out;
+}
+
+/**
+ * Map changed git files to upstream callers, impacted Transit Lines, Transfer Hubs, and tests.
+ */
+export function computeDiffImpact(bundle: TransitBundle, changedFiles: string[]): DiffImpactResult {
+  const uniqueChanged = Array.from(new Set(changedFiles.filter(Boolean))).sort();
+  const indexedSet = new Set(bundle.files.map((fe) => fe.file_path));
+  const indexedChangedFiles = uniqueChanged.filter((f) => indexedSet.has(f));
+  const unindexedChangedFiles = uniqueChanged.filter((f) => !indexedSet.has(f));
+
+  const { reverse, testLinksByTarget } = buildFileAdjacency(bundle);
+  const changedSet = new Set(uniqueChanged);
+  const upstreamSet = new Set<string>();
+
+  for (const cf of indexedChangedFiles) {
+    const depths = bfsDepths(cf, reverse, 2);
+    for (const up of Object.keys(depths)) {
+      if (!changedSet.has(up)) {
+        upstreamSet.add(up);
+      }
+    }
+  }
+
+  const impactedUpstreamFiles = Array.from(upstreamSet).sort();
+  const impactedAll = new Set([...uniqueChanged, ...impactedUpstreamFiles]);
+
+  const affectedLineIds = bundle.lines
+    .filter((line) => line.stops.some((stop) => impactedAll.has(stop.file_path)))
+    .map((line) => line.id);
+
+  const stationLineCounts = new Map<string, Set<string>>();
+  for (const line of bundle.lines) {
+    for (const stop of line.stops) {
+      const set = stationLineCounts.get(stop.id) ?? new Set<string>();
+      set.add(line.id);
+      stationLineCounts.set(stop.id, set);
+    }
+  }
+
+  const affectedHubSet = new Set<string>();
+  for (const line of bundle.lines) {
+    for (const stop of line.stops) {
+      if ((stationLineCounts.get(stop.id)?.size ?? 0) >= 2 && impactedAll.has(stop.file_path)) {
+        affectedHubSet.add(stop.id);
+      }
+    }
+  }
+
+  const tests = new Set<string>();
+  for (const fp of impactedAll) {
+    for (const t of testLinksByTarget.get(fp) ?? []) {
+      tests.add(t);
+    }
+  }
+
+  return {
+    changedFiles: uniqueChanged,
+    indexedChangedFiles,
+    unindexedChangedFiles,
+    impactedUpstreamFiles,
+    affectedLineIds,
+    affectedHubIds: Array.from(affectedHubSet).sort(),
     linkedTests: Array.from(tests).sort(),
   };
 }

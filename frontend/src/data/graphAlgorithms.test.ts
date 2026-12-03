@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { buildRepoFileUri } from "./editorLinks";
-import { computeBlastRadius, findShortestRoute } from "./graphAlgorithms";
+import {
+  computeBlastRadius,
+  computeDiffImpact,
+  computeStationMetrics,
+  findShortestRoute,
+} from "./graphAlgorithms";
 import type { CallEdge, FileEntry, StationStop, TransitBundle } from "./types";
+import { parseHashState, serializeHashState } from "./urlState";
 
 const EMPTY_GIT = {
   churn_90d: 0,
@@ -150,5 +156,91 @@ describe("graphAlgorithms & editorLinks", () => {
       "vscode://file/work/my%20repo/src/a%231.ts:12",
     );
     expect(buildRepoFileUri("cursor", null, "", "src/a.ts", 1)).toBeNull();
+  });
+
+  test("computeStationMetrics scores churn/bugfixes, bus factor, and linked tests", () => {
+    const bundle = makeTestBundle();
+    bundle.files[2].git_signals = {
+      churn_90d: 8,
+      bugfix_commits_90d: 3,
+      distinct_authors_90d: 1,
+      cochange_files: [],
+    };
+    bundle.files[3].git_signals = {
+      churn_90d: 7,
+      bugfix_commits_90d: 0,
+      distinct_authors_90d: 3,
+      cochange_files: [],
+    };
+
+    const metrics = computeStationMetrics(bundle);
+    expect(metrics["api/server.py"].testCount).toBe(1);
+    expect(metrics["api/server.py"].hotspotScore).toBe(1);
+    expect(metrics["api/server.py"].isSingleAuthor).toBe(true);
+    expect(metrics["core/store.py"].hotspotScore).toBeCloseTo(0.5, 5);
+    expect(metrics["core/store.py"].isSingleAuthor).toBe(false);
+    expect(metrics["core/store.py"].testCount).toBe(0);
+  });
+
+  test("computeDiffImpact maps changed files to upstream callers, lines, hubs, and tests", () => {
+    const bundle = makeTestBundle();
+    bundle.lines.push({
+      id: "line_2",
+      name: "Direct Store Flow",
+      code: "L2",
+      color: "#f59e0b",
+      summary: "Handle to Store",
+      trigger: "CLI",
+      stops: [
+        makeStop("api/server.py::handle", 0, "api/server.py"),
+        makeStop("core/store.py::save", 1, "core/store.py"),
+      ],
+    });
+
+    const impact = computeDiffImpact(bundle, ["core/store.py", "README.md"]);
+    expect(impact.indexedChangedFiles).toEqual(["core/store.py"]);
+    expect(impact.unindexedChangedFiles).toEqual(["README.md"]);
+    expect(impact.impactedUpstreamFiles).toEqual(["api/server.py", "web/client.ts"]);
+    expect(impact.affectedLineIds).toEqual(["line_1", "line_2"]);
+    expect(impact.affectedHubIds).toEqual(["api/server.py::handle", "core/store.py::save"]);
+    expect(impact.linkedTests).toEqual(["tests/test_server.py"]);
+  });
+
+  test("urlState parses and serializes deep-link hashes cleanly", () => {
+    const encoded = serializeHashState({
+      repoSlug: "acme/demo",
+      lineId: "line_2",
+      stopNumber: 3,
+      blastFile: "api/server.py",
+      lens: "bus_factor",
+    });
+    expect(encoded).toBe(
+      "#repo=acme%2Fdemo&line=line_2&stop=3&blast=api%2Fserver.py&lens=bus_factor",
+    );
+
+    expect(parseHashState(encoded)).toEqual({
+      repoSlug: "acme/demo",
+      lineId: "line_2",
+      stopNumber: 3,
+      blastFile: "api/server.py",
+      lens: "bus_factor",
+    });
+
+    expect(parseHashState("#lens=unknown&stop=0&repo=bad")).toEqual({
+      repoSlug: null,
+      lineId: null,
+      stopNumber: null,
+      blastFile: null,
+      lens: "flow",
+    });
+    expect(
+      serializeHashState({
+        repoSlug: null,
+        lineId: null,
+        stopNumber: null,
+        blastFile: null,
+        lens: "flow",
+      }),
+    ).toBe("");
   });
 });

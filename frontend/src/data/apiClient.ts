@@ -2,6 +2,7 @@ import type {
   AnalyzeProgressEvent,
   CodeWindow,
   HealthStatus,
+  RepoDiffPayload,
   RepoSummary,
   SourceFilePayload,
   TransitBundle,
@@ -103,6 +104,13 @@ export function listRepos(): Promise<RepoSummary[]> {
 export function getRepoBundle(owner: string, repo: string): Promise<TransitBundle> {
   return requestJson<TransitBundle>(
     `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+  );
+}
+
+export function getRepoDiff(owner: string, repo: string, base?: string): Promise<RepoDiffPayload> {
+  const q = base ? `?base=${encodeURIComponent(base)}` : "";
+  return requestJson<RepoDiffPayload>(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/diff${q}`,
   );
 }
 
