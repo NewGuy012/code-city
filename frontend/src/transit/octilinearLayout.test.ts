@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { StationStop, TransitLine } from "../data/types";
-import { computeOctilinearLayout, type Point } from "./octilinearLayout";
+import type { CallEdge, StationStop, TransitLine } from "../data/types";
+import { computeOctilinearLayout, estimateStationLabelBox, type Point } from "./octilinearLayout";
 
 function assertStrictlyOctilinear(polyline: Point[]) {
   for (let i = 1; i < polyline.length; i += 1) {
@@ -186,5 +186,75 @@ describe("octilinearLayout", () => {
     expect(layout.lines[0].polyline[2].y).toBeCloseTo(177.6, 5);
     expect(layout.lines[1].polyline[1].y).toBeCloseTo(186, 5);
     expect(layout.lines[2].polyline[2].y).toBeCloseTo(194.4, 5);
+  });
+
+  test("extracts HTTP seam labels and resolves hub-adjacent station label collisions", () => {
+    const hub = "storage/store.py::RepoStore";
+    const lines = [
+      makeLine("line_1", "#06b6d4", [
+        ["ui/Form.tsx::Form"],
+        ["ui/client.ts::start"],
+        ["api/server.py::handle"],
+        [hub],
+        ["fs.py::write"],
+      ]),
+      makeLine("line_2", "#f59e0b", [["b0.py::a"], ["b1.py::b"], ["b2.py::c"], ["b3.py::d"]]),
+      makeLine("line_3", "#10b981", [
+        ["ui/Ping.tsx::Ping"],
+        ["api/health.py::health"],
+        ["llm/synth.py::Describe llm status"],
+        [hub],
+      ]),
+      makeLine("line_4", "#f43f5e", [["d0.py::a"], ["d1.py::b"], ["d2.py::c"]]),
+      makeLine("line_5", "#8b5cf6", [["e0.py::a"], ["e1.py::b"], ["e2.py::c"]]),
+      makeLine("line_6", "#3b82f6", [["cli.py::main"], [hub], ["out.py::done"]]),
+    ];
+    lines[0].stops[1].edge_to_next = "POST /api/analyze";
+    lines[0].stops[1].role = "seam";
+
+    const edges: CallEdge[] = [
+      {
+        source_symbol: "ui/client.ts::start",
+        target_symbol: "api/server.py::handle",
+        source_file: "ui/client.ts",
+        target_file: "api/server.py",
+        kind: "http_seam",
+        line: 12,
+        label: "POST /api/analyze",
+      },
+    ];
+
+    const layout = computeOctilinearLayout(lines, edges);
+    expect(layout.lines[0].seams).toHaveLength(1);
+    expect(layout.lines[0].seams[0].label).toBe("POST /api/analyze");
+    expect(layout.lines[0].seams[0].fromFile).toBe("ui/client.ts");
+    expect(layout.lines[0].seams[0].toFile).toBe("api/server.py");
+
+    const seenHubs = new Set<string>();
+    const boxes = [];
+    for (const ll of layout.lines) {
+      assertStrictlyOctilinear(ll.polyline);
+      for (const st of ll.stations) {
+        if (st.isHub) {
+          if (seenHubs.has(st.stop.id)) continue;
+          seenHubs.add(st.stop.id);
+        }
+        boxes.push({
+          id: st.stop.id,
+          box: estimateStationLabelBox(st, st.labelSide, st.labelOffsetY),
+        });
+      }
+    }
+
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i].box;
+        const b = boxes[j].box;
+        const overlaps =
+          Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) &&
+          Math.min(a.y1, b.y1) > Math.max(a.y0, b.y0);
+        expect(overlaps).toBe(false);
+      }
+    }
   });
 });

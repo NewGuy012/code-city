@@ -15,11 +15,15 @@ export interface LayoutStation {
   isHub: boolean;
   hubLineCodes: string[];
   labelSide: "top" | "bottom";
+  labelOffsetY: number;
 }
 
 export interface SeamMarker {
   x: number;
   y: number;
+  label: string;
+  fromFile: string;
+  toFile: string;
 }
 
 export interface LayoutLine {
@@ -455,9 +459,15 @@ export function computeOctilinearLayout(
     });
   }
 
-  const httpSeamPairs = new Set(
-    edges.filter((e) => e.kind === "http_seam").map((e) => `${e.source_file}->${e.target_file}`),
-  );
+  const httpSeamMap = new Map<string, string>();
+  for (const edge of edges) {
+    if (edge.kind === "http_seam") {
+      const key = `${edge.source_file}->${edge.target_file}`;
+      if (!httpSeamMap.has(key)) {
+        httpSeamMap.set(key, edge.label || "HTTP");
+      }
+    }
+  }
 
   const rawAnchorsPerLine: Point[][] = [];
   const stationMetaPerLine: Array<
@@ -505,6 +515,7 @@ export function computeOctilinearLayout(
         isHub: m.isHub,
         hubLineCodes: hub ? hub.codes : [ln.code],
         labelSide: sIdx % 2 === 0 ? "bottom" : "top",
+        labelOffsetY: 0,
       };
     });
 
@@ -513,12 +524,30 @@ export function computeOctilinearLayout(
       const cur = metas[sIdx];
       const nxt = metas[sIdx + 1];
       const edgeLbl = cur.stop.edge_to_next ?? "";
+      const seamKey = `${cur.stop.file_path}->${nxt.stop.file_path}`;
+      const mapLbl = httpSeamMap.get(seamKey);
       const isHttp =
         cur.stop.role === "seam" ||
         /^(GET|POST|PUT|DELETE|PATCH|ROUTE)\s+\//.test(edgeLbl) ||
-        httpSeamPairs.has(`${cur.stop.file_path}->${nxt.stop.file_path}`);
+        mapLbl !== undefined;
       if (isHttp) {
-        seams.push({ x: (cur.x + nxt.x) / 2, y: (cur.y + nxt.y) / 2 });
+        const segMid = pointAtProgress(
+          expandOctilinearPoints([
+            { x: cur.x, y: cur.y },
+            { x: nxt.x, y: nxt.y },
+          ]),
+          0.5,
+        );
+        const seamLabel = /^(GET|POST|PUT|DELETE|PATCH|ROUTE)\s+\//.test(edgeLbl)
+          ? edgeLbl
+          : mapLbl || edgeLbl || "HTTP";
+        seams.push({
+          x: segMid.x,
+          y: segMid.y,
+          label: seamLabel,
+          fromFile: cur.stop.file_path,
+          toFile: nxt.stop.file_path,
+        });
       }
     }
 
@@ -531,9 +560,122 @@ export function computeOctilinearLayout(
     };
   });
 
+  resolveLabelCollisions(layoutLines);
+
   return {
     width: Math.ceil(maxX),
     height,
     lines: layoutLines,
   };
+}
+
+interface RectBox {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+function rectOverlapArea(a: RectBox, b: RectBox): number {
+  const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+  const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+export function estimateStationLabelBox(
+  st: Pick<LayoutStation, "x" | "y" | "stop">,
+  side: "top" | "bottom",
+  offsetY: number,
+): RectBox {
+  const titleLen = Math.min(20, st.stop.title.length);
+  const halfW = Math.max(24, titleLen * 3.4 + 6);
+  const baselineY = st.y + (side === "top" ? -18 : 22) + offsetY;
+  return {
+    x0: st.x - halfW,
+    x1: st.x + halfW,
+    y0: baselineY - 12,
+    y1: baselineY + 4,
+  };
+}
+
+function resolveLabelCollisions(layoutLines: LayoutLine[]): void {
+  const seenHubs = new Set<string>();
+  const rendered: LayoutStation[] = [];
+  const hubCopies = new Map<string, LayoutStation[]>();
+
+  for (const ll of layoutLines) {
+    for (const st of ll.stations) {
+      if (st.isHub) {
+        const list = hubCopies.get(st.stop.id) ?? [];
+        list.push(st);
+        hubCopies.set(st.stop.id, list);
+        if (seenHubs.has(st.stop.id)) continue;
+        seenHubs.add(st.stop.id);
+      }
+      rendered.push(st);
+    }
+  }
+
+  // Place Transfer Hubs first so shared landmarks hold prime positions, then regular stations.
+  const ordered = [...rendered.filter((s) => s.isHub), ...rendered.filter((s) => !s.isHub)];
+
+  const placedLabels: RectBox[] = [];
+  const markerObstacles = rendered.map((st) => {
+    const r = st.isHub ? 13 : 9;
+    return {
+      station: st,
+      box: { x0: st.x - r, x1: st.x + r, y0: st.y - r, y1: st.y + r },
+    };
+  });
+
+  for (const st of ordered) {
+    const pref = st.labelSide;
+    const opp: "top" | "bottom" = pref === "top" ? "bottom" : "top";
+    const candidates: Array<{ side: "top" | "bottom"; offsetY: number }> = [
+      { side: pref, offsetY: 0 },
+      { side: opp, offsetY: 0 },
+      { side: pref, offsetY: pref === "top" ? -15 : 15 },
+      { side: opp, offsetY: opp === "top" ? -15 : 15 },
+      { side: pref, offsetY: pref === "top" ? -30 : 30 },
+      { side: opp, offsetY: opp === "top" ? -30 : 30 },
+    ];
+
+    let chosen = candidates[0];
+    let chosenBox = estimateStationLabelBox(st, chosen.side, chosen.offsetY);
+    let minArea = Number.POSITIVE_INFINITY;
+
+    for (const cand of candidates) {
+      const box = estimateStationLabelBox(st, cand.side, cand.offsetY);
+      let overlap = 0;
+      for (const prev of placedLabels) {
+        overlap += rectOverlapArea(box, prev);
+      }
+      for (const mk of markerObstacles) {
+        if (mk.station !== st) {
+          overlap += rectOverlapArea(box, mk.box);
+        }
+      }
+      if (overlap === 0) {
+        chosen = cand;
+        chosenBox = box;
+        break;
+      }
+      if (overlap < minArea) {
+        minArea = overlap;
+        chosen = cand;
+        chosenBox = box;
+      }
+    }
+
+    st.labelSide = chosen.side;
+    st.labelOffsetY = chosen.offsetY;
+    placedLabels.push(chosenBox);
+
+    if (st.isHub) {
+      for (const copy of hubCopies.get(st.stop.id) ?? []) {
+        copy.labelSide = chosen.side;
+        copy.labelOffsetY = chosen.offsetY;
+      }
+    }
+  }
 }
