@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from codemetro.analyzer import llm_synthesizer
+from codemetro.analyzer.git_history import compute_git_diff
 from codemetro.analyzer.pipeline import analyze_repository
 from codemetro.analyzer.semantic import RepoDocsContext
 from codemetro.api.exporter import export_static_site
@@ -167,6 +168,28 @@ def test_stdlib_http_server_routes_sse_security_and_static_export(tmp_path: Path
         assert _http_req(f"{base}/api/repos/acme/poly/source?path=../../etc/passwd")[0] == 400
         assert _http_req(f"{base}/api/repos/acme/poly/source?path=.git/config")[0] == 400
         assert _http_req(f"{base}/api/repos/acme/poly/source?path=.env.production")[0] == 403
+
+        # Git diff & stale-HEAD detection
+        diff_status, _, diff_raw = _http_req(f"{base}/api/repos/acme/poly/diff")
+        assert diff_status == 200
+        diff_data = json.loads(diff_raw)
+        assert diff_data["available"] is True
+        assert diff_data["is_stale"] is False
+        assert diff_data["changed_files"] == []
+        assert _http_req(f"{base}/api/repos/acme/poly/diff?base=--exec=evil")[0] == 400
+
+        (repo_dir / "db" / "store.py").write_text(
+            "def save_row(val: int) -> dict[str, int]:\n    return {'id': val + 1}\n"
+        )
+        git_commit(repo_dir, ["add", "db/store.py"])
+        git_commit(repo_dir, ["commit", "-m", "feat: increment saved id"])
+
+        stale_status, _, stale_raw = _http_req(f"{base}/api/repos/acme/poly/diff?base=HEAD~1")
+        assert stale_status == 200
+        stale_data = json.loads(stale_raw)
+        assert stale_data["is_stale"] is True
+        assert stale_data["head_sha"] != stale_data["analyzed_sha"]
+        assert stale_data["changed_files"] == ["db/store.py"]
 
         # HTTP export endpoint
         exp_status, _, exp_raw = _http_req(
@@ -382,3 +405,39 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
     )
     assert prov3 == "gemini"
     assert line.stops[0].title == "Original AST Title"
+
+
+def test_compute_git_diff_defaults_to_main_or_master_and_filters_sensitive(tmp_path: Path) -> None:
+    repo_dir = create_polyglot_fixture_repo(tmp_path / "poly-diff")
+    initial = compute_git_diff(repo_dir)
+    assert initial["available"] is True
+    assert initial["base"] in {"main", "master"}
+    default_branch = initial["base"]
+    assert "working" in initial["suggested_bases"]
+    assert "HEAD~1" in initial["suggested_bases"]
+    assert initial["changed_files"] == []
+
+    # Feature branch commits + uncommitted + untracked + sensitive files
+    git_commit(repo_dir, ["checkout", "-b", "feat/diff-overlay"])
+    (repo_dir / "core" / "engine.py").write_text(
+        "from db.store import save_row\n\ndef run_job():\n    return save_row(2)\n"
+    )
+    git_commit(repo_dir, ["add", "core/engine.py"])
+    git_commit(repo_dir, ["commit", "-m", "feat: update engine on branch"])
+
+    (repo_dir / "api" / "routes.py").write_text("# dirty tracked\n")
+    (repo_dir / "new_helper.py").write_text("VALUE = 1\n")
+    (repo_dir / ".env.local").write_text("API_KEY=secret\n")
+
+    branch_diff = compute_git_diff(repo_dir)
+    assert branch_diff["base"] == default_branch
+    assert branch_diff["branch"] == "feat/diff-overlay"
+    assert branch_diff["changed_files"] == ["api/routes.py", "core/engine.py", "new_helper.py"]
+    assert ".env.local" not in branch_diff["changed_files"]
+
+    working_diff = compute_git_diff(repo_dir, base_ref="working")
+    assert working_diff["changed_files"] == ["api/routes.py", "new_helper.py"]
+
+    for bad_ref in ("--exec=touch", "main..HEAD", "HEAD@{0}", "nonexistent-branch"):
+        with pytest.raises(ValueError):
+            compute_git_diff(repo_dir, base_ref=bad_ref)

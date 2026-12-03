@@ -11,8 +11,10 @@ import subprocess
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
+from codemetro.fs_utils import is_sensitive_file
 from codemetro.models import GitSignals
 
 BUGFIX_RE = re.compile(r"\b(fix|fixes|fixed|bug|hotfix|patch|crash|revert|error|issue)\b", re.I)
@@ -41,6 +43,8 @@ _SAFE_GIT_FLAGS = (
     "core.sshCommand=ssh -F /dev/null -o BatchMode=yes",
 )
 _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+_SAFE_GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^@-]{0,119}$")
+_DEFAULT_BASE_REFS = ("main", "master", "origin/main", "origin/master")
 
 
 def _validate_remote_url(url: str) -> None:
@@ -288,3 +292,135 @@ def parse_head_git_signals(
         )
 
     return head_sha, head_iso or datetime.now(UTC).isoformat(), signals
+
+
+def _validate_git_ref(ref: str) -> str:
+    cleaned = ref.strip()
+    if (
+        not cleaned
+        or ".." in cleaned
+        or "@{" in cleaned
+        or cleaned.endswith((".lock", "/"))
+        or not _SAFE_GIT_REF_RE.fullmatch(cleaned)
+    ):
+        raise ValueError(f"Invalid git base ref: {ref}")
+    return cleaned
+
+
+def _resolve_commit_ref(repo_path: Path, ref: str) -> str | None:
+    proc = run_git(
+        repo_path,
+        ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    sha = proc.stdout.strip()
+    return sha or None
+
+
+def compute_git_diff(
+    repo_path: Path,
+    *,
+    base_ref: str | None = None,
+) -> dict[str, Any]:
+    """Return non-sensitive changed files vs. default base (`main`/`master`), `working`, or ref."""
+    inside_proc = run_git(repo_path, ["rev-parse", "--is-inside-work-tree"], check=False)
+    if inside_proc.returncode != 0 or inside_proc.stdout.strip().lower() != "true":
+        return {
+            "available": False,
+            "reason": "Not a git working tree",
+            "base": "",
+            "resolved_base": "",
+            "branch": "",
+            "head_sha": "",
+            "suggested_bases": [],
+            "changed_files": [],
+        }
+
+    head_sha = _resolve_commit_ref(repo_path, "HEAD") or ""
+    branch_proc = run_git(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"], check=False)
+    branch_name = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
+
+    suggested: list[str] = []
+    seen_base_shas: set[str] = set()
+    primary_default: str | None = None
+    for cand in _DEFAULT_BASE_REFS:
+        cand_sha = _resolve_commit_ref(repo_path, cand)
+        if cand_sha is None:
+            continue
+        if primary_default is None:
+            primary_default = cand
+            suggested.append(cand)
+            seen_base_shas.add(cand_sha)
+        elif cand_sha not in seen_base_shas:
+            suggested.append(cand)
+            seen_base_shas.add(cand_sha)
+
+    if head_sha:
+        suggested.append("working")
+        if _resolve_commit_ref(repo_path, "HEAD~1") is not None:
+            suggested.append("HEAD~1")
+
+    requested = base_ref.strip() if base_ref else ""
+    if not requested:
+        requested = primary_default or "working"
+
+    resolved_base = "HEAD"
+    diff_paths: set[str] = set()
+
+    if requested == "working":
+        if head_sha:
+            diff_proc = run_git(
+                repo_path,
+                ["diff", "--name-only", "-z", "HEAD", "--"],
+                check=False,
+            )
+            if diff_proc.returncode == 0 and diff_proc.stdout:
+                diff_paths.update(p for p in diff_proc.stdout.split("\x00") if p)
+    else:
+        safe_ref = _validate_git_ref(requested)
+        target_sha = _resolve_commit_ref(repo_path, safe_ref)
+        if target_sha is None:
+            raise ValueError(f"Unknown git base ref: {safe_ref}")
+        resolved_base = target_sha
+        if head_sha:
+            mb_proc = run_git(repo_path, ["merge-base", target_sha, "HEAD"], check=False)
+            if mb_proc.returncode == 0 and mb_proc.stdout.strip():
+                resolved_base = mb_proc.stdout.strip()
+        diff_proc = run_git(
+            repo_path,
+            ["diff", "--name-only", "-z", resolved_base, "--"],
+            check=False,
+        )
+        if diff_proc.returncode == 0 and diff_proc.stdout:
+            diff_paths.update(p for p in diff_proc.stdout.split("\x00") if p)
+        if safe_ref not in suggested:
+            suggested.insert(0, safe_ref)
+
+    untracked_proc = run_git(
+        repo_path,
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+        check=False,
+    )
+    if untracked_proc.returncode == 0 and untracked_proc.stdout:
+        diff_paths.update(p for p in untracked_proc.stdout.split("\x00") if p)
+
+    safe_files = sorted(
+        fp
+        for fp in diff_paths
+        if fp
+        and not fp.startswith((".git/", "/"))
+        and ".." not in Path(fp).parts
+        and not is_sensitive_file(fp)
+    )
+
+    return {
+        "available": True,
+        "base": requested,
+        "resolved_base": resolved_base if head_sha else "",
+        "branch": branch_name,
+        "head_sha": head_sha,
+        "suggested_bases": suggested,
+        "changed_files": safe_files,
+    }

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from codemetro.analyzer.git_history import compute_git_diff
 from codemetro.analyzer.llm_synthesizer import describe_llm_status
 from codemetro.analyzer.pipeline import analyze_repository
 from codemetro.analyzer.treesitter_core import detect_language
@@ -538,6 +539,52 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
                 "language": lang,
                 "content": text,
                 "lines": text.count("\n") + 1,
+            },
+        )
+
+    @_route("GET", "/api/repos/{owner}/{repo}/diff")
+    def _handle_get_diff(
+        self, *, params: dict[str, str], query: dict[str, list[str]], **_: Any
+    ) -> None:
+        summary = self.server.store.get_repo(params["owner"], params["repo"])
+        if summary is None:
+            self._send_json(404, {"detail": "Repository not found"})
+            return
+
+        base_vals = query.get("base") or []
+        base_ref = base_vals[0].strip() if base_vals and base_vals[0].strip() else None
+
+        repo_path = Path(summary.source).resolve() if summary.source else None
+        if repo_path is None or not repo_path.is_dir():
+            self._send_json(
+                200,
+                {
+                    "available": False,
+                    "reason": "Local repository worktree unavailable",
+                    "base": "",
+                    "resolved_base": "",
+                    "branch": "",
+                    "head_sha": "",
+                    "analyzed_sha": summary.commit_sha,
+                    "is_stale": False,
+                    "suggested_bases": [],
+                    "changed_files": [],
+                },
+            )
+            return
+
+        diff_info = compute_git_diff(repo_path, base_ref=base_ref)
+        head_sha = str(diff_info.get("head_sha") or "")
+        analyzed_sha = summary.commit_sha or ""
+        is_stale = bool(
+            head_sha and analyzed_sha and analyzed_sha != "HEAD" and head_sha != analyzed_sha
+        )
+        self._send_json(
+            200,
+            {
+                **diff_info,
+                "analyzed_sha": analyzed_sha,
+                "is_stale": is_stale,
             },
         )
 
