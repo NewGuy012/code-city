@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { type AppMode } from "../data/apiClient";
 import { buildRepoFileUri } from "../data/editorLinks";
 import type { BlastRadiusResult, EditorKind, FileEntry, TransitBundle } from "../data/types";
@@ -10,6 +10,7 @@ interface FileIndexDrawerProps {
   mode: AppMode;
   editor: EditorKind;
   blastRadius: BlastRadiusResult | null;
+  initialFilePath?: string | null;
   onToggleBlastRadius: (filePath: string) => void;
   onJumpToLine: (lineId: string, filePath: string) => void;
   onClose: () => void;
@@ -22,6 +23,7 @@ export function FileIndexDrawer({
   mode,
   editor,
   blastRadius,
+  initialFilePath,
   onToggleBlastRadius,
   onJumpToLine,
   onClose,
@@ -30,8 +32,18 @@ export function FileIndexDrawer({
   const [filter, setFilter] = useState<IndexFilter>("all");
   const [langFilter, setLangFilter] = useState<string>("all");
   const [selectedFile, setSelectedFile] = useState<FileEntry | null>(
-    bundle.files.find((f) => f.line_ids.length === 0 && !f.is_test) ?? bundle.files[0] ?? null,
+    () =>
+      (initialFilePath ? bundle.files.find((f) => f.file_path === initialFilePath) : undefined) ??
+      bundle.files.find((f) => f.line_ids.length === 0 && !f.is_test) ??
+      bundle.files[0] ??
+      null,
   );
+
+  useEffect(() => {
+    if (!initialFilePath) return;
+    const hit = bundle.files.find((f) => f.file_path === initialFilePath);
+    if (hit) setSelectedFile(hit);
+  }, [bundle.files, initialFilePath]);
 
   const languages = useMemo(() => {
     const counts = new Map<string, number>();
@@ -262,6 +274,10 @@ export function FileIndexDrawer({
                 snippet={null}
                 blastRadius={blastRadius}
                 onToggleBlastRadius={onToggleBlastRadius}
+                onInspectFile={(fp) => {
+                  const hit = bundle.files.find((x) => x.file_path === fp);
+                  if (hit) setSelectedFile(hit);
+                }}
               />
             ) : (
               <div className="flex-1 flex items-center justify-center text-xs text-slate-500">

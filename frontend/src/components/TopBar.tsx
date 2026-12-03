@@ -8,11 +8,13 @@ interface TopBarProps {
   health: HealthStatus | null;
   repos: RepoSummary[];
   activeRepo: RepoSummary | null;
+  isStale?: boolean;
   editor: EditorKind;
   exporting: boolean;
   onSelectRepo: (owner: string, repo: string) => void;
   onGoOverview: () => void;
   onOpenAnalyze: () => void;
+  onReanalyze?: () => void;
   onOpenRouteFinder: () => void;
   onOpenFileIndex: () => void;
   onExport: () => void;
@@ -25,11 +27,13 @@ export function TopBar({
   health,
   repos,
   activeRepo,
+  isStale = false,
   editor,
   exporting,
   onSelectRepo,
   onGoOverview,
   onOpenAnalyze,
+  onReanalyze,
   onOpenRouteFinder,
   onOpenFileIndex,
   onExport,
@@ -117,12 +121,42 @@ export function TopBar({
           </>
         )}
 
+        {activeRepo && activeRepo.commit_sha && activeRepo.commit_sha !== "HEAD" && (
+          <span
+            className="hidden md:inline-block rounded bg-slate-900 border border-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 shrink-0"
+            title={`Analyzed at commit ${activeRepo.commit_sha}`}
+          >
+            {activeRepo.commit_sha.slice(0, 7)}
+          </span>
+        )}
+
+        {mode === "live" && activeRepo && onReanalyze && (
+          <button
+            type="button"
+            onClick={onReanalyze}
+            aria-label="Re-analyze repository"
+            title={
+              isStale
+                ? "New commits detected on HEAD — click to re-analyze"
+                : "Re-analyze current repository (HEAD)"
+            }
+            className={`inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition shrink-0 ${
+              isStale
+                ? "border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                : "text-slate-400 hover:bg-slate-900 hover:text-cyan-300"
+            }`}
+          >
+            <Icon name="RefreshCw" className="w-3.5 h-3.5" />
+            {isStale && <span className="hidden sm:inline">Stale</span>}
+          </button>
+        )}
+
         {mode === "live" && (
           <button
             type="button"
             onClick={onOpenAnalyze}
             aria-label="Analyze repository"
-            title="Analyze repository"
+            title="Analyze new repository"
             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-900 hover:text-cyan-300 transition shrink-0"
           >
             <Icon name="Plus" className="w-4 h-4" />

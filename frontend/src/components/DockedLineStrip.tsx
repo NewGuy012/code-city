@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import type { TransitLine } from "../data/types";
 import { Icon } from "./Icons";
 
@@ -8,6 +9,7 @@ interface DockedLineStripProps {
   onSelectStep: (stepIdx: number) => void;
   onBackOverview: () => void;
   onHopToLine: (lineId: string, stationId: string) => void;
+  onCopyLink?: () => void;
 }
 
 export function DockedLineStrip({
@@ -17,7 +19,23 @@ export function DockedLineStrip({
   onSelectStep,
   onBackOverview,
   onHopToLine,
+  onCopyLink,
 }: DockedLineStripProps) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = () => {
+    onCopyLink?.();
+    setCopied(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1600);
+  };
   const stops = line.stops;
   const maxIdx = Math.max(1, stops.length - 1);
   const packetPct = stops.length > 1 ? (activeStepIndex / maxIdx) * 100 : 0;
@@ -141,6 +159,20 @@ export function DockedLineStrip({
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
+        {onCopyLink && (
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-500 hover:text-white transition"
+            title="Copy deep link to this station"
+          >
+            <Icon
+              name={copied ? "Check" : "Link2"}
+              className={copied ? "w-3 h-3 text-emerald-400" : "w-3 h-3 text-cyan-400"}
+            />
+            <span className="hidden sm:inline">{copied ? "Copied" : "Link"}</span>
+          </button>
+        )}
         <span className="text-xs font-mono text-slate-400 tabular-nums mr-1">
           {stops.length > 0 ? `${activeStepIndex + 1}/${stops.length}` : "0/0"}
         </span>

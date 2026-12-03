@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnalyzeRepoPopover } from "./components/AnalyzeRepoPopover";
 import { DockedLineStrip } from "./components/DockedLineStrip";
 import { FileIndexDrawer } from "./components/FileIndexDrawer";
@@ -14,6 +14,7 @@ import {
   exportRepoBundle,
   getHealth,
   getRepoBundle,
+  getRepoDiff,
   listRepos,
   sendHeartbeat,
   shutdownServer,
@@ -24,18 +25,25 @@ import {
   savePreferredEditor,
   writeStorage,
 } from "./data/editorLinks";
-import { computeBlastRadius } from "./data/graphAlgorithms";
+import {
+  computeBlastRadius,
+  computeDiffImpact,
+  computeStationMetrics,
+} from "./data/graphAlgorithms";
 import type {
   BlastRadiusResult,
   EditorKind,
   HealthStatus,
   LocalStop,
+  MapLens,
+  RepoDiffPayload,
   RepoSummary,
   RouteResult,
   StationStop,
   TransitBundle,
 } from "./data/types";
-import { TransitMapSVG } from "./transit/TransitMapSVG";
+import { type HashViewState, parseHashState, serializeHashState } from "./data/urlState";
+import { type DiffOverlayControl, TransitMapSVG } from "./transit/TransitMapSVG";
 
 function loadVisitedStations(owner: string, repo: string): Set<string> {
   try {
@@ -66,12 +74,31 @@ export default function App() {
   const [activeLocalStop, setActiveLocalStop] = useState<LocalStop | null>(null);
   const [visitedStations, setVisitedStations] = useState<Set<string>>(new Set());
 
-  // First-PR toolkit state
+  // First-PR toolkit, Lenses & Diff overlay state
+  const [lens, setLens] = useState<MapLens>("flow");
   const [blastRadius, setBlastRadius] = useState<BlastRadiusResult | null>(null);
   const [activeRoute, setActiveRoute] = useState<RouteResult | null>(null);
+  const [diffActive, setDiffActive] = useState(false);
+  const [diffBase, setDiffBase] = useState<string | undefined>(undefined);
+  const [diffPayload, setDiffPayload] = useState<RepoDiffPayload | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+
   const [showRouteFinder, setShowRouteFinder] = useState(false);
   const [showFileIndex, setShowFileIndex] = useState(false);
+  const [fileIndexTarget, setFileIndexTarget] = useState<string | null>(null);
   const [showAnalyze, setShowAnalyze] = useState(false);
+  const [analyzePrefill, setAnalyzePrefill] = useState<{
+    source: string;
+    owner?: string;
+    repo?: string;
+  } | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+
+  const initialHashRef = useRef<HashViewState>(
+    typeof window !== "undefined" ? parseHashState(window.location.hash) : parseHashState(""),
+  );
+  const defaultRepoSlugRef = useRef<string | null>(null);
+  const diffSeqRef = useRef(0);
 
   const [editor, setEditor] = useState<EditorKind>(() => loadPreferredEditor());
   const [exporting, setExporting] = useState(false);
@@ -92,21 +119,92 @@ export default function App() {
     setActiveLocalStop(null);
   }, []);
 
+  const fetchDiffStatus = useCallback(
+    async (owner: string, repo: string, base?: string, silent = false) => {
+      const seq = ++diffSeqRef.current;
+      if (!silent) setDiffLoading(true);
+      try {
+        const res = await getRepoDiff(owner, repo, base);
+        if (diffSeqRef.current === seq) {
+          setDiffPayload(res);
+          if (!base && res.base) setDiffBase(res.base);
+        }
+      } catch (err) {
+        if (diffSeqRef.current === seq && !silent) {
+          showToast(err instanceof Error ? err.message : "Failed to load git diff", "error");
+        }
+      } finally {
+        if (diffSeqRef.current === seq) setDiffLoading(false);
+      }
+    },
+    [showToast],
+  );
+
+  const applyHashToBundle = useCallback((targetBundle: TransitBundle, parsed: HashViewState) => {
+    const visited = loadVisitedStations(targetBundle.repo.owner, targetBundle.repo.repo);
+    setLens(parsed.lens);
+    setActiveLocalStop(null);
+
+    if (parsed.lineId) {
+      const ln = targetBundle.lines.find((l) => l.id === parsed.lineId);
+      if (ln) {
+        const idx = Math.max(0, Math.min(ln.stops.length - 1, (parsed.stopNumber ?? 1) - 1));
+        setActiveLineId(ln.id);
+        setActiveStepIndex(idx);
+        const stop = ln.stops[idx];
+        if (stop && !visited.has(stop.id)) {
+          visited.add(stop.id);
+          saveVisitedStations(targetBundle.repo.owner, targetBundle.repo.repo, visited);
+        }
+      } else {
+        setActiveLineId(null);
+        setActiveStepIndex(0);
+      }
+    } else {
+      setActiveLineId(null);
+      setActiveStepIndex(0);
+    }
+
+    if (parsed.blastFile && targetBundle.files.some((f) => f.file_path === parsed.blastFile)) {
+      setBlastRadius(computeBlastRadius(targetBundle, parsed.blastFile));
+    } else {
+      setBlastRadius(null);
+    }
+    setVisitedStations(visited);
+  }, []);
+
   const loadRepo = useCallback(
-    async (owner: string, repo: string) => {
+    async (
+      owner: string,
+      repo: string,
+      options?: { hashState?: HashViewState; appMode?: AppMode },
+    ) => {
       try {
         const b = await getRepoBundle(owner, repo);
         setBundle(b);
-        clearActiveLine();
-        setActiveStepIndex(0);
-        setBlastRadius(null);
         setActiveRoute(null);
-        setVisitedStations(loadVisitedStations(b.repo.owner, b.repo.repo));
+        setDiffActive(false);
+        setDiffBase(undefined);
+        setDiffPayload(null);
+
+        if (options?.hashState) {
+          applyHashToBundle(b, options.hashState);
+        } else {
+          clearActiveLine();
+          setActiveStepIndex(0);
+          setBlastRadius(null);
+          setLens("flow");
+          setVisitedStations(loadVisitedStations(b.repo.owner, b.repo.repo));
+        }
+
+        if ((options?.appMode ?? mode) === "live") {
+          void fetchDiffStatus(b.repo.owner, b.repo.repo, undefined, true);
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to load repository", "error");
       }
     },
-    [clearActiveLine, showToast],
+    [applyHashToBundle, clearActiveLine, fetchDiffStatus, mode, showToast],
   );
 
   // Initial bootstrap: Static Export vs Live Mode
@@ -114,6 +212,7 @@ export default function App() {
     let cancelled = false;
     async function init() {
       setLoading(true);
+      const initialHash = initialHashRef.current;
       const staticRes = await detectStaticBundle();
       if (cancelled) return;
 
@@ -121,9 +220,9 @@ export default function App() {
         setMode("static");
         setBundle(staticRes.bundle);
         setRepos([staticRes.bundle.repo]);
-        setVisitedStations(
-          loadVisitedStations(staticRes.bundle.repo.owner, staticRes.bundle.repo.repo),
-        );
+        defaultRepoSlugRef.current = `${staticRes.bundle.repo.owner}/${staticRes.bundle.repo.repo}`;
+        applyHashToBundle(staticRes.bundle, initialHash);
+        setHydrated(true);
         setLoading(false);
         return;
       }
@@ -137,23 +236,33 @@ export default function App() {
         if (cancelled) return;
         setHealth(h);
         setRepos(repoList);
+        defaultRepoSlugRef.current =
+          repoList.length > 0 ? `${repoList[0].owner}/${repoList[0].repo}` : null;
+
         if (repoList.length > 0) {
-          const first = repoList[0];
-          const b = await getRepoBundle(first.owner, first.repo);
+          const requestedRepo = initialHash.repoSlug
+            ? repoList.find((r) => `${r.owner}/${r.repo}` === initialHash.repoSlug)
+            : undefined;
+          const target = requestedRepo ?? repoList[0];
+          const b = await getRepoBundle(target.owner, target.repo);
           if (!cancelled) {
             setBundle(b);
-            setVisitedStations(loadVisitedStations(b.repo.owner, b.repo.repo));
+            applyHashToBundle(b, initialHash);
+            void fetchDiffStatus(b.repo.owner, b.repo.repo, undefined, true);
           }
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setHydrated(true);
+          setLoading(false);
+        }
       }
     }
     void init();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyHashToBundle, fetchDiffStatus]);
 
   // Browser tab presence heartbeat for `codemetro serve --auto-exit` / `codemetro dev`
   useEffect(() => {
@@ -265,10 +374,116 @@ export default function App() {
           return;
         }
       }
+      setFileIndexTarget(filePath);
       setShowFileIndex(true);
     },
     [bundle, openLineAtStep],
   );
+
+  // Sync navigation state to URL hash for bookmarkable & shareable deep links
+  useEffect(() => {
+    if (!hydrated || !bundle) return;
+    const currentSlug = `${bundle.repo.owner}/${bundle.repo.repo}`;
+    const hasExplicitRepo = Boolean(parseHashState(window.location.hash).repoSlug);
+    const hasCustomView =
+      activeLineId !== null ||
+      blastRadius !== null ||
+      lens !== "flow" ||
+      currentSlug !== defaultRepoSlugRef.current ||
+      hasExplicitRepo;
+
+    const nextHash = serializeHashState({
+      repoSlug: hasCustomView ? currentSlug : null,
+      lineId: activeLineId,
+      stopNumber: activeLineId ? activeStepIndex + 1 : null,
+      blastFile: blastRadius?.targetFile ?? null,
+      lens,
+    });
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(
+        null,
+        "",
+        nextHash || `${window.location.pathname}${window.location.search}`,
+      );
+    }
+  }, [hydrated, bundle, activeLineId, activeStepIndex, blastRadius, lens]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const onHashChange = () => {
+      const parsed = parseHashState(window.location.hash);
+      if (!bundle) return;
+      const curSlug = `${bundle.repo.owner}/${bundle.repo.repo}`;
+      if (parsed.repoSlug && parsed.repoSlug !== curSlug && mode === "live") {
+        const match = repos.find((r) => `${r.owner}/${r.repo}` === parsed.repoSlug);
+        if (match) {
+          void loadRepo(match.owner, match.repo, { hashState: parsed });
+          return;
+        }
+      }
+      applyHashToBundle(bundle, parsed);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [hydrated, bundle, mode, repos, loadRepo, applyHashToBundle]);
+
+  const stationMetrics = useMemo(() => (bundle ? computeStationMetrics(bundle) : {}), [bundle]);
+
+  const diffImpact = useMemo(() => {
+    if (!bundle || !diffActive || !diffPayload?.available) return null;
+    return computeDiffImpact(bundle, diffPayload.changed_files);
+  }, [bundle, diffActive, diffPayload]);
+
+  const diffOverlay: DiffOverlayControl | null = useMemo(() => {
+    if (mode !== "live" || !bundle) return null;
+    return {
+      active: diffActive,
+      loading: diffLoading,
+      payload: diffPayload,
+      impact: diffImpact,
+      onToggle: () => {
+        const next = !diffActive;
+        setDiffActive(next);
+        if (next) {
+          setBlastRadius(null);
+          void fetchDiffStatus(bundle.repo.owner, bundle.repo.repo, diffBase);
+        }
+      },
+      onChangeBase: (nextBase) => {
+        setDiffBase(nextBase);
+        void fetchDiffStatus(bundle.repo.owner, bundle.repo.repo, nextBase);
+      },
+      onInspectFile: handleInspectFile,
+    };
+  }, [
+    mode,
+    bundle,
+    diffActive,
+    diffLoading,
+    diffPayload,
+    diffImpact,
+    diffBase,
+    fetchDiffStatus,
+    handleInspectFile,
+  ]);
+
+  const handleCopyDeepLink = useCallback(() => {
+    if (!bundle) return;
+    const hash = serializeHashState({
+      repoSlug: `${bundle.repo.owner}/${bundle.repo.repo}`,
+      lineId: activeLineId,
+      stopNumber: activeLineId ? activeStepIndex + 1 : null,
+      blastFile: blastRadius?.targetFile ?? null,
+      lens,
+    });
+    const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(fullUrl)
+        .then(() => showToast("Deep link copied to clipboard"))
+        .catch(() => {});
+    }
+  }, [bundle, activeLineId, activeStepIndex, blastRadius, lens, showToast]);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K Route Finder, Esc back to Overview, Up/Down step stations
   useEffect(() => {
@@ -367,13 +582,29 @@ export default function App() {
         health={health}
         repos={repos}
         activeRepo={bundle?.repo ?? null}
+        isStale={Boolean(diffPayload?.is_stale)}
         editor={editor}
         exporting={exporting}
         onSelectRepo={(o, r) => void loadRepo(o, r)}
         onGoOverview={clearActiveLine}
-        onOpenAnalyze={() => setShowAnalyze(true)}
+        onOpenAnalyze={() => {
+          setAnalyzePrefill(null);
+          setShowAnalyze(true);
+        }}
+        onReanalyze={() => {
+          if (!bundle) return;
+          setAnalyzePrefill({
+            source: bundle.repo.source || ".",
+            owner: bundle.repo.owner,
+            repo: bundle.repo.repo,
+          });
+          setShowAnalyze(true);
+        }}
         onOpenRouteFinder={() => setShowRouteFinder(true)}
-        onOpenFileIndex={() => setShowFileIndex(true)}
+        onOpenFileIndex={() => {
+          setFileIndexTarget(null);
+          setShowFileIndex(true);
+        }}
         onExport={() => void handleExport()}
         onToggleEditor={(next) => {
           setEditor(next);
@@ -401,7 +632,10 @@ export default function App() {
             {mode === "live" && (
               <button
                 type="button"
-                onClick={() => setShowAnalyze(true)}
+                onClick={() => {
+                  setAnalyzePrefill(null);
+                  setShowAnalyze(true);
+                }}
                 className="mt-5 inline-flex items-center gap-2 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 transition"
               >
                 <Icon name="FolderGit2" className="w-4 h-4" />
@@ -424,6 +658,7 @@ export default function App() {
                 const idx = targetLine.stops.findIndex((s) => s.id === stationId);
                 openLineAtStep(targetLineId, idx >= 0 ? idx : 0);
               }}
+              onCopyLink={handleCopyDeepLink}
             />
 
             <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -456,6 +691,7 @@ export default function App() {
                   snippet={spotlightTarget.snippet}
                   blastRadius={blastRadius}
                   onToggleBlastRadius={handleToggleBlastRadius}
+                  onInspectFile={handleInspectFile}
                 />
               </div>
             </div>
@@ -470,6 +706,11 @@ export default function App() {
                 selectedLineId={hoveredLineId}
                 blastRadius={blastRadius}
                 activeRoute={activeRoute}
+                lens={lens}
+                stationMetrics={stationMetrics}
+                visitedStations={visitedStations}
+                diffOverlay={diffOverlay}
+                onChangeLens={setLens}
                 onSelectLine={(lineId) => openLineAtStep(lineId, 0)}
                 onSelectStation={(lineId, stop) => {
                   const ln = bundle.lines.find((l) => l.id === lineId);
@@ -495,7 +736,11 @@ export default function App() {
 
       {showAnalyze && mode === "live" && (
         <AnalyzeRepoPopover
-          onClose={() => setShowAnalyze(false)}
+          initialValues={analyzePrefill}
+          onClose={() => {
+            setShowAnalyze(false);
+            setAnalyzePrefill(null);
+          }}
           onCompleted={(o, r) => {
             void listRepos()
               .then(setRepos)
@@ -524,9 +769,13 @@ export default function App() {
           mode={mode}
           editor={editor}
           blastRadius={blastRadius}
+          initialFilePath={fileIndexTarget}
           onToggleBlastRadius={handleToggleBlastRadius}
           onJumpToLine={handleJumpToFileOnLine}
-          onClose={() => setShowFileIndex(false)}
+          onClose={() => {
+            setShowFileIndex(false);
+            setFileIndexTarget(null);
+          }}
         />
       )}
 

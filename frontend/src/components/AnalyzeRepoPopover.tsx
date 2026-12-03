@@ -4,14 +4,19 @@ import type { AnalyzeProgressEvent } from "../data/types";
 import { Icon } from "./Icons";
 
 interface AnalyzeRepoPopoverProps {
+  initialValues?: { source: string; owner?: string; repo?: string } | null;
   onCompleted: (owner: string, repo: string) => void;
   onClose: () => void;
 }
 
-export function AnalyzeRepoPopover({ onCompleted, onClose }: AnalyzeRepoPopoverProps) {
-  const [source, setSource] = useState(".");
-  const [owner, setOwner] = useState("");
-  const [repo, setRepo] = useState("");
+export function AnalyzeRepoPopover({
+  initialValues,
+  onCompleted,
+  onClose,
+}: AnalyzeRepoPopoverProps) {
+  const [source, setSource] = useState(initialValues?.source ?? ".");
+  const [owner, setOwner] = useState(initialValues?.owner ?? "");
+  const [repo, setRepo] = useState(initialValues?.repo ?? "");
   const [llmMode, setLlmMode] = useState<"auto" | "off">("auto");
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<AnalyzeProgressEvent | null>(null);
@@ -73,7 +78,9 @@ export function AnalyzeRepoPopover({ onCompleted, onClose }: AnalyzeRepoPopoverP
         <div className="border-b border-slate-800 px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Icon name="FolderGit2" className="w-4 h-4 text-cyan-400" />
-            <h2 className="text-sm font-bold text-white">Analyze Repository (HEAD)</h2>
+            <h2 className="text-sm font-bold text-white">
+              {initialValues ? "Re-analyze Repository (HEAD)" : "Analyze Repository (HEAD)"}
+            </h2>
           </div>
           {!running && (
             <button
