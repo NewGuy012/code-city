@@ -71,16 +71,13 @@ function segmentCorridorInfo(a: Point, b: Point): { angleBucket: number; perpDis
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
   if (len < 1e-3) return { angleBucket: -1, perpDist: 0 };
-  // Quantize angle into 0, 45, 90, 135 deg buckets (undirected)
+  // Undirected 0/45/90/135 deg bucket + perpendicular offset identifies shared corridor
   let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
   deg = ((deg % 180) + 180) % 180;
   const bucket = Math.round(deg / 45) * 45;
   const angleBucket = bucket === 180 ? 0 : bucket;
   const rad = (angleBucket * Math.PI) / 180;
-  // Perpendicular distance from origin identifies collinear corridor without rounding-boundary splits
-  const nx = -Math.sin(rad);
-  const ny = Math.cos(rad);
-  return { angleBucket, perpDist: a.x * nx + a.y * ny };
+  return { angleBucket, perpDist: -a.x * Math.sin(rad) + a.y * Math.cos(rad) };
 }
 
 function segmentsOverlapAlongCorridor(a0: Point, a1: Point, b0: Point, b1: Point): boolean {
@@ -326,7 +323,6 @@ function applyCorridorOffsets(polylines: Point[][]): Point[][] {
     }
   }
 
-  // Group segments sharing the same quantized orientation bucket
   const byAngle = new Map<number, SegmentRef[]>();
   for (const seg of allSegs) {
     if (seg.angleBucket < 0) continue;
@@ -338,7 +334,6 @@ function applyCorridorOffsets(polylines: Point[][]): Point[][] {
   const segOffsets = new Map<string, number>();
   for (const segs of byAngle.values()) {
     if (segs.length < 2) continue;
-    // Cluster segments that are collinear and overlap spatially
     for (const seg of segs) {
       const overlappingLines = new Set<number>([seg.lineIdx]);
       for (const other of segs) {
@@ -609,8 +604,7 @@ function resolveLabelCollisions(layoutLines: LayoutLine[]): void {
     }
   }
 
-  // Place Transfer Hubs first so shared landmarks hold prime positions, then regular stations.
-  const ordered = [...rendered.filter((s) => s.isHub), ...rendered.filter((s) => !s.isHub)];
+  rendered.sort((a, b) => Number(b.isHub) - Number(a.isHub));
 
   const placedLabels: RectBox[] = [];
   const markerObstacles = rendered.map((st) => {
@@ -621,7 +615,7 @@ function resolveLabelCollisions(layoutLines: LayoutLine[]): void {
     };
   });
 
-  for (const st of ordered) {
+  for (const st of rendered) {
     const pref = st.labelSide;
     const opp: "top" | "bottom" = pref === "top" ? "bottom" : "top";
     const candidates = [0, 15, 30].flatMap((mag) => [

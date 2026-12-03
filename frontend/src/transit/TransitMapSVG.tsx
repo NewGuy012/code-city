@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type SVGAttributes, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icons";
 import { fileBasename } from "../data/editorLinks";
 import type {
@@ -53,6 +53,76 @@ const LENS_OPTIONS: ReadonlyArray<{ id: MapLens; label: string; hint: string }> 
 
 function truncateLabel(text: string, max = 22): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function stationRingProps(
+  st: LayoutStation,
+  metric: StationMetricSummary | undefined,
+  lens: MapLens,
+  diffActive: boolean,
+  isDiffChanged: boolean,
+  isDiffUpstream: boolean,
+): SVGAttributes<SVGCircleElement> | null {
+  if (diffActive) {
+    if (isDiffChanged) {
+      return {
+        r: st.isHub ? 17 : 13.5,
+        fill: "rgba(34,211,238,0.18)",
+        stroke: "#22d3ee",
+        strokeWidth: 2.4,
+      };
+    }
+    if (isDiffUpstream) {
+      return {
+        r: st.isHub ? 15.5 : 12,
+        fill: "rgba(245,158,11,0.14)",
+        stroke: "#f59e0b",
+        strokeWidth: 1.8,
+      };
+    }
+    return null;
+  }
+  if (lens === "hotspots" && metric && metric.hotspotScore > 0) {
+    return {
+      r: 11 + metric.hotspotScore * 9,
+      fill: metric.bugfix90d > 0 ? "rgba(244,63,94,0.22)" : "rgba(245,158,11,0.22)",
+      stroke: metric.bugfix90d > 0 ? "#fb7185" : "#fbbf24",
+      strokeWidth: 1.4 + metric.hotspotScore * 1.4,
+    };
+  }
+  if (lens === "bus_factor" && metric) {
+    if (metric.isSingleAuthor) {
+      return {
+        r: st.isHub ? 16 : 12.5,
+        fill: "rgba(245,158,11,0.18)",
+        stroke: "#f59e0b",
+        strokeWidth: 2,
+      };
+    }
+    if (metric.authors90d >= 2) {
+      return {
+        r: st.isHub ? 14.5 : 10.5,
+        fill: "none",
+        stroke: "#10b981",
+        strokeWidth: 1.4,
+        opacity: 0.75,
+      };
+    }
+  }
+  if (lens === "tests") {
+    const r = st.isHub ? 15.5 : 12;
+    return metric && metric.testCount > 0
+      ? { r, fill: "rgba(16,185,129,0.16)", stroke: "#10b981", strokeWidth: 2 }
+      : {
+          r,
+          fill: "none",
+          stroke: "#f43f5e",
+          strokeWidth: 1.5,
+          strokeDasharray: "3 2.5",
+          opacity: 0.85,
+        };
+  }
+  return null;
 }
 
 export function TransitMapSVG({
@@ -517,7 +587,17 @@ export function TransitMapSVG({
 
               const labelY = (st.labelSide === "top" ? -18 : 22) + st.labelOffsetY;
               const showLensDecor = blastRadius === null && diffImpact === null;
-              const hotspotR = metric && metric.hotspotScore > 0 ? 11 + metric.hotspotScore * 9 : 0;
+              const ring =
+                blastRadius === null
+                  ? stationRingProps(
+                      st,
+                      metric,
+                      lens,
+                      diffImpact !== null,
+                      isDiffChanged,
+                      isDiffUpstream,
+                    )
+                  : null;
 
               return (
                 <g
@@ -551,67 +631,7 @@ export function TransitMapSVG({
                   {isDownstream && !isBlastTarget && (
                     <circle r="15" fill="rgba(244,63,94,0.16)" stroke="#f43f5e" strokeWidth="2" />
                   )}
-
-                  {diffImpact !== null && isDiffChanged && (
-                    <circle
-                      r={st.isHub ? 17 : 13.5}
-                      fill="rgba(34,211,238,0.18)"
-                      stroke="#22d3ee"
-                      strokeWidth="2.4"
-                    />
-                  )}
-                  {diffImpact !== null && !isDiffChanged && isDiffUpstream && (
-                    <circle
-                      r={st.isHub ? 15.5 : 12}
-                      fill="rgba(245,158,11,0.14)"
-                      stroke="#f59e0b"
-                      strokeWidth="1.8"
-                    />
-                  )}
-
-                  {showLensDecor && lens === "hotspots" && hotspotR > 0 && (
-                    <circle
-                      r={hotspotR}
-                      fill={metric.bugfix90d > 0 ? "rgba(244,63,94,0.22)" : "rgba(245,158,11,0.22)"}
-                      stroke={metric.bugfix90d > 0 ? "#fb7185" : "#fbbf24"}
-                      strokeWidth={1.4 + metric.hotspotScore * 1.4}
-                    />
-                  )}
-                  {showLensDecor && lens === "bus_factor" && metric?.isSingleAuthor && (
-                    <circle
-                      r={st.isHub ? 16 : 12.5}
-                      fill="rgba(245,158,11,0.18)"
-                      stroke="#f59e0b"
-                      strokeWidth="2"
-                    />
-                  )}
-                  {showLensDecor && lens === "bus_factor" && metric && metric.authors90d >= 2 && (
-                    <circle
-                      r={st.isHub ? 14.5 : 10.5}
-                      fill="none"
-                      stroke="#10b981"
-                      strokeWidth="1.4"
-                      opacity="0.75"
-                    />
-                  )}
-                  {showLensDecor && lens === "tests" && metric && metric.testCount > 0 && (
-                    <circle
-                      r={st.isHub ? 15.5 : 12}
-                      fill="rgba(16,185,129,0.16)"
-                      stroke="#10b981"
-                      strokeWidth="2"
-                    />
-                  )}
-                  {showLensDecor && lens === "tests" && (!metric || metric.testCount === 0) && (
-                    <circle
-                      r={st.isHub ? 15.5 : 12}
-                      fill="none"
-                      stroke="#f43f5e"
-                      strokeWidth="1.5"
-                      strokeDasharray="3 2.5"
-                      opacity="0.85"
-                    />
-                  )}
+                  {ring && <circle {...ring} />}
 
                   {st.isHub ? (
                     <>

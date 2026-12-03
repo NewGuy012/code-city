@@ -35,6 +35,24 @@ const TOKEN_CLASSES: Record<CodeTokenKind, string> = {
   type: "text-violet-300",
 };
 
+const BLAST_TONES = {
+  amber: [
+    "text-amber-200/90",
+    "border-amber-500/35 bg-amber-500/10 text-amber-100 hover:border-amber-400 hover:bg-amber-500/20",
+    "text-amber-300/75",
+  ],
+  rose: [
+    "text-rose-200/90",
+    "border-rose-500/35 bg-rose-500/10 text-rose-100 hover:border-rose-400 hover:bg-rose-500/20",
+    "text-rose-300/75",
+  ],
+  emerald: [
+    "text-emerald-300",
+    "border-emerald-500/35 bg-emerald-500/10 text-emerald-100 hover:border-emerald-400 hover:bg-emerald-500/20",
+    "text-emerald-300/75",
+  ],
+} as const;
+
 export function SpotlightCodePane({
   bundle,
   mode,
@@ -225,67 +243,37 @@ export function SpotlightCodePane({
           <span className="font-semibold text-amber-300">Blast Radius:</span>
           {(
             [
-              {
-                key: "up",
-                label: "Callers",
-                files: blastRadius.upstreamFiles,
-                limit: 5,
-                showEmpty: true,
-                labelCls: "text-amber-200/90",
-                btnCls:
-                  "border-amber-500/35 bg-amber-500/10 text-amber-100 hover:border-amber-400 hover:bg-amber-500/20",
-                moreCls: "text-amber-300/75",
-              },
-              {
-                key: "dn",
-                label: "Downstream",
-                files: blastRadius.downstreamFiles,
-                limit: 5,
-                showEmpty: true,
-                labelCls: "text-rose-200/90",
-                btnCls:
-                  "border-rose-500/35 bg-rose-500/10 text-rose-100 hover:border-rose-400 hover:bg-rose-500/20",
-                moreCls: "text-rose-300/75",
-              },
-              {
-                key: "tst",
-                label: "Tests",
-                files: blastRadius.linkedTests,
-                limit: 3,
-                showEmpty: false,
-                labelCls: "text-emerald-300",
-                btnCls:
-                  "border-emerald-500/35 bg-emerald-500/10 text-emerald-100 hover:border-emerald-400 hover:bg-emerald-500/20",
-                moreCls: "text-emerald-300/75",
-              },
+              ["Callers", blastRadius.upstreamFiles, 5, true, "amber"],
+              ["Downstream", blastRadius.downstreamFiles, 5, true, "rose"],
+              ["Tests", blastRadius.linkedTests, 3, false, "emerald"],
             ] as const
-          ).map((grp) =>
-            grp.files.length === 0 && !grp.showEmpty ? null : (
-              <div key={grp.key} className="flex flex-wrap items-center gap-1">
-                <span className={grp.labelCls}>
-                  {grp.label} ({grp.files.length}):
+          ).map(([label, files, limit, showEmpty, tone]) => {
+            if (files.length === 0 && !showEmpty) return null;
+            const [labelCls, btnCls, moreCls] = BLAST_TONES[tone];
+            return (
+              <div key={label} className="flex flex-wrap items-center gap-1">
+                <span className={labelCls}>
+                  {label} ({files.length}):
                 </span>
-                {grp.files.length === 0 ? (
+                {files.length === 0 ? (
                   <span className="text-slate-400">none</span>
                 ) : (
-                  grp.files.slice(0, grp.limit).map((fp) => (
+                  files.slice(0, limit).map((fp) => (
                     <button
-                      key={`${grp.key}-${fp}`}
+                      key={`${label}-${fp}`}
                       type="button"
                       onClick={() => onInspectFile?.(fp)}
-                      className={`rounded border px-1.5 py-0.5 font-mono text-[10.5px] transition ${grp.btnCls}`}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10.5px] transition ${btnCls}`}
                       title={`Inspect ${fp}`}
                     >
                       {fileBasename(fp)}
                     </button>
                   ))
                 )}
-                {grp.files.length > grp.limit && (
-                  <span className={grp.moreCls}>+{grp.files.length - grp.limit}</span>
-                )}
+                {files.length > limit && <span className={moreCls}>+{files.length - limit}</span>}
               </div>
-            ),
-          )}
+            );
+          })}
         </div>
       )}
 

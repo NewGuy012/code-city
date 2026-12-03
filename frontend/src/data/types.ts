@@ -2,7 +2,7 @@ type RepoKind = "fullstack" | "web_api" | "cli" | "frontend" | "library";
 
 type StationRole = "entry" | "handler" | "service" | "data" | "ui" | "seam" | "output";
 
-export type EdgeKind = "call" | "import" | "http_seam" | "test_link";
+type EdgeKind = "call" | "import" | "http_seam" | "test_link";
 
 type LocalRelation = "helper" | "data_model" | "test" | "callee";
 
