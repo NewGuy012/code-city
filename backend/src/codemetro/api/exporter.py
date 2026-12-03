@@ -125,16 +125,18 @@ def render_transit_map_svg(bundle: TransitBundle) -> str:
 
     # Identify Transfer Hubs (stations shared across >= 2 lines)
     station_lines: dict[str, list[int]] = {}
+    station_steps: dict[str, list[int]] = {}
     for l_idx, ln in enumerate(lines):
         for st in ln.stops:
             station_lines.setdefault(st.id, []).append(l_idx)
+            station_steps.setdefault(st.id, []).append(st.step_index)
 
     # Assign deterministic column index per station, aligning Transfer Hubs vertically
-    hub_cols: dict[str, float] = {}
-    for st_id, line_indices in station_lines.items():
-        if len(line_indices) >= 2:
-            steps = [st.step_index for ln in lines for st in ln.stops if st.id == st_id]
-            hub_cols[st_id] = sum(steps) / max(1, len(steps))
+    hub_cols = {
+        st_id: sum(station_steps[st_id]) / len(station_steps[st_id])
+        for st_id, line_indices in station_lines.items()
+        if len(line_indices) >= 2
+    }
 
     left_x = 96.0
     right_x = width - 96.0

@@ -157,15 +157,15 @@ def _is_repo_frontend_cmd(pid: int, cmd: str, frontend_dir: Path | None) -> bool
     return cwd is not None and cwd.is_relative_to(fe_resolved)
 
 
-def _is_verified_tracked_pid(pid: int, role: str, frontend_dir: Path | None) -> bool:
+def _is_our_process(pid: int, role: str, fe_dir: Path, cmd: str | None = None) -> bool:
     if os.name != "posix":
         return _pid_alive(pid)
-    cmd = _process_command(pid)
-    if not cmd:
+    proc_cmd = cmd if cmd is not None else _process_command(pid)
+    if not proc_cmd:
         return False
     if role == "frontend":
-        return _is_repo_frontend_cmd(pid, cmd, frontend_dir)
-    return _is_codemetro_backend_cmd(cmd)
+        return _is_repo_frontend_cmd(pid, proc_cmd, fe_dir)
+    return _is_codemetro_backend_cmd(proc_cmd)
 
 
 def _signal_pid(pid: int, sig: int, *, use_pgroup: bool = False) -> None:
@@ -271,6 +271,15 @@ def stop_running_server(
         if log is not None:
             log(msg)
 
+    def _should_stop(pid: int, role: str) -> bool:
+        return (
+            bool(pid)
+            and pid != my_pid
+            and pid not in seen
+            and _pid_alive(pid)
+            and _is_our_process(pid, role, fe_dir)
+        )
+
     state = read_runtime_state(data_dir)
     recorded_ports: list[int] = []
     if state is not None:
@@ -280,12 +289,7 @@ def stop_running_server(
                 recorded_ports.append(pval)
         raw_pid = state.get("pid")
         old_pid = int(raw_pid) if isinstance(raw_pid, int) else 0
-        if (
-            old_pid
-            and old_pid != my_pid
-            and _pid_alive(old_pid)
-            and _is_verified_tracked_pid(old_pid, "orchestrator", fe_dir)
-        ):
+        if _should_stop(old_pid, "orchestrator"):
             _emit(f"Stopping previous CodeMetro instance (PID {old_pid})...")
             _terminate_pid_targets([(old_pid, False)], force=force, timeout=timeout)
             result.stopped_pids.append(old_pid)
@@ -295,13 +299,7 @@ def stop_running_server(
         for key, role in (("backend_pid", "backend"), ("frontend_pid", "frontend")):
             raw_child = state.get(key)
             child_pid = int(raw_child) if isinstance(raw_child, int) else 0
-            if (
-                child_pid
-                and child_pid != my_pid
-                and child_pid not in seen
-                and _pid_alive(child_pid)
-                and _is_verified_tracked_pid(child_pid, role, fe_dir)
-            ):
+            if _should_stop(child_pid, role):
                 orphan_children.append((child_pid, True))
                 seen.add(child_pid)
 
@@ -331,12 +329,7 @@ def stop_running_server(
                 if pid in seen or pid == my_pid:
                     continue
                 cmd = _process_command(pid) or ""
-                is_ours = (
-                    _is_codemetro_backend_cmd(cmd)
-                    if role == "backend"
-                    else _is_repo_frontend_cmd(pid, cmd, fe_dir)
-                )
-                if is_ours:
+                if _is_our_process(pid, role, fe_dir, cmd=cmd):
                     port_targets.append((pid, True))
                     seen.add(pid)
                 else:
@@ -434,7 +427,7 @@ def should_open_browser(open_browser: bool) -> bool:
 
 def _http_health_ok(url: str) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=0.5) as resp:
+        with urllib.request.urlopen(url, timeout=1.0) as resp:
             return resp.status == 200
     except (urllib.error.URLError, OSError, TimeoutError):
         return False
@@ -645,64 +638,70 @@ def run_dev_orchestrator(
     write_runtime_state(data_dir, state_payload)
 
     children: list[subprocess.Popen[str]] = []
+
+    def _start_child(
+        role: str,
+        cmd: list[str],
+        prefix: str,
+        ready_check: Callable[[], bool],
+        fail_msg: str,
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> tuple[subprocess.Popen[str] | None, int]:
+        proc = _spawn_managed(cmd, cwd=cwd, env=env)
+        children.append(proc)
+        state_payload[f"{role}_pid"] = proc.pid
+        write_runtime_state(data_dir, state_payload)
+        threading.Thread(
+            target=_stream_child_output,
+            args=(proc, prefix, write_lock),
+            daemon=True,
+        ).start()
+        if _wait_until(
+            ready_check,
+            timeout=ready_timeout,
+            interval=0.1,
+            stop_event=stop_requested,
+            abort=lambda: proc.poll() is not None,
+        ):
+            return proc, 0
+        if stop_requested.is_set():
+            return None, 0
+        rc = proc.poll()
+        print(
+            f"Error: {fail_msg}" + (f" (exit code {rc})." if rc is not None else " (timed out)."),
+            file=sys.stderr,
+        )
+        return None, rc if (rc is not None and rc != 0) else 1
+
     with signal_handlers(handled_sigs, _handle_signal):
         try:
-            api_env = {**os.environ, "PYTHONUNBUFFERED": "1", SUPERVISED_ENV: "1"}
-            backend = _spawn_managed(resolved_backend_cmd, env=api_env)
-            children.append(backend)
-            state_payload["backend_pid"] = backend.pid
-            write_runtime_state(data_dir, state_payload)
-            threading.Thread(
-                target=_stream_child_output,
-                args=(backend, api_prefix, write_lock),
-                daemon=True,
-            ).start()
-
             health_url = f"http://{host}:{port}/api/health"
-            if not _wait_until(
+            api_env = {**os.environ, "PYTHONUNBUFFERED": "1", SUPERVISED_ENV: "1"}
+            backend, rc = _start_child(
+                "backend",
+                resolved_backend_cmd,
+                api_prefix,
                 lambda: _http_health_ok(health_url),
-                timeout=ready_timeout,
-                interval=0.1,
-                stop_event=stop_requested,
-                abort=lambda: backend.poll() is not None,
-            ):
-                if stop_requested.is_set():
-                    return 0
-                rc = backend.poll()
-                print(
-                    f"Error: CodeMetro backend failed to become healthy at {health_url}"
-                    + (f" (exit code {rc})." if rc is not None else " (timed out)."),
-                    file=sys.stderr,
-                )
-                return rc if (rc is not None and rc != 0) else 1
+                f"CodeMetro backend failed to become healthy at {health_url}",
+                env=api_env,
+            )
+            if backend is None:
+                return rc
 
             web_env = {**os.environ, "CODEMETRO_API_URL": f"http://{host}:{port}"}
-            frontend = _spawn_managed(resolved_frontend_cmd, cwd=fe_dir, env=web_env)
-            children.append(frontend)
-            state_payload["frontend_pid"] = frontend.pid
-            write_runtime_state(data_dir, state_payload)
-            threading.Thread(
-                target=_stream_child_output,
-                args=(frontend, web_prefix, write_lock),
-                daemon=True,
-            ).start()
-
-            if not _wait_until(
+            frontend, rc = _start_child(
+                "frontend",
+                resolved_frontend_cmd,
+                web_prefix,
                 lambda: _tcp_port_open(host, frontend_port, timeout=0.3),
-                timeout=ready_timeout,
-                interval=0.1,
-                stop_event=stop_requested,
-                abort=lambda: frontend.poll() is not None,
-            ):
-                if stop_requested.is_set():
-                    return 0
-                rc = frontend.poll()
-                print(
-                    f"Error: Frontend dev server failed to listen on http://{host}:{frontend_port}"
-                    + (f" (exit code {rc})." if rc is not None else " (timed out)."),
-                    file=sys.stderr,
-                )
-                return rc if (rc is not None and rc != 0) else 1
+                f"Frontend dev server failed to listen on http://{host}:{frontend_port}",
+                cwd=fe_dir,
+                env=web_env,
+            )
+            if frontend is None:
+                return rc
 
             studio_url = f"http://{host}:{frontend_port}"
             api_url = f"http://{host}:{port}"

@@ -23,14 +23,20 @@ from codemetro.analyzer.llm_synthesizer import describe_llm_status
 from codemetro.analyzer.pipeline import analyze_repository
 from codemetro.analyzer.treesitter_core import detect_language
 from codemetro.api.exporter import default_frontend_dist, export_static_site
-from codemetro.fs_utils import MAX_ANALYZED_FILE_BYTES, is_sensitive_file, safe_repo_target
+from codemetro.fs_utils import (
+    MAX_ANALYZED_FILE_BYTES,
+    is_sensitive_file,
+    read_bytes_nofollow,
+    safe_repo_target,
+)
+from codemetro.models import RepoSummary
 from codemetro.storage.store import RepoStore, infer_owner_repo, sanitize_identifier
 
 _LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", re.I)
 _LOCAL_HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", re.I)
-_MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
 _MAX_BODY_BYTES = 1024 * 1024
 _MAX_JOBS_RETAINED = 64
+_MAX_ACTIVE_JOBS = 8
 _STATIC_CSP = (
     "default-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
@@ -38,6 +44,7 @@ _STATIC_CSP = (
     "connect-src 'self'; "
     "object-src 'none'; "
     "base-uri 'self'; "
+    "form-action 'self'; "
     "frame-ancestors 'none'"
 )
 
@@ -154,14 +161,18 @@ class TransitHTTPServer(ThreadingHTTPServer):
         with self.jobs_lock:
             return self.repo_locks.setdefault(key, threading.Lock())
 
-    def has_active_jobs(self) -> bool:
+    def _active_job_count(self) -> int:
         with self.jobs_lock:
             snapshot = list(self.jobs.values())
+        count = 0
         for job in snapshot:
             with job.cond:
                 if job.status in {"queued", "running"}:
-                    return True
-        return False
+                    count += 1
+        return count
+
+    def has_active_jobs(self) -> bool:
+        return self._active_job_count() > 0
 
     def enqueue_analyze(
         self,
@@ -172,6 +183,8 @@ class TransitHTTPServer(ThreadingHTTPServer):
         semantic: bool = True,
         llm_mode: str = "auto",
     ) -> AnalyzeJob:
+        if self._active_job_count() >= _MAX_ACTIVE_JOBS:
+            raise ValueError("Too many active analysis jobs; please wait")
         o, r = infer_owner_repo(source, owner=owner, repo=repo)
         job_id = uuid.uuid4().hex[:12]
         job = AnalyzeJob(job_id=job_id, owner=o, repo=r)
@@ -279,21 +292,15 @@ class TransitHTTPServer(ThreadingHTTPServer):
         self._cancel_auto_exit_locked()
 
         def _fire() -> None:
-            if self.has_active_jobs():
-                with self.presence_lock:
-                    self.auto_exit_timer = None
-                    if (
-                        not self.shutdown_event.is_set()
-                        and self.has_seen_client
-                        and not self.clients
-                    ):
-                        self._schedule_auto_exit_locked(min(1.0, max(0.05, self.auto_exit_grace)))
-                return
+            active = self.has_active_jobs()
             should_stop = False
             with self.presence_lock:
                 self.auto_exit_timer = None
                 if not self.shutdown_event.is_set() and self.has_seen_client and not self.clients:
-                    should_stop = True
+                    if active:
+                        self._schedule_auto_exit_locked(min(1.0, max(0.05, self.auto_exit_grace)))
+                    else:
+                        should_stop = True
             if should_stop:
                 self.request_shutdown()
 
@@ -325,21 +332,23 @@ class TransitHTTPServer(ThreadingHTTPServer):
             with job.cond:
                 job.cond.notify_all()
 
-    def request_shutdown(self) -> None:
+    def _stop_background_state(self) -> None:
         self.shutdown_event.set()
         with self.presence_lock:
             self._cancel_auto_exit_locked()
         self._notify_all_jobs()
-        threading.Thread(target=self.shutdown, daemon=True).start()
+
+    def request_shutdown(self) -> None:
+        already_stopping = self.shutdown_event.is_set()
+        self._stop_background_state()
+        if not already_stopping:
+            threading.Thread(target=self.shutdown, daemon=True).start()
 
     def close_resources(self) -> None:
         if self._closed:
             return
         self._closed = True
-        self.shutdown_event.set()
-        with self.presence_lock:
-            self._cancel_auto_exit_locked()
-        self._notify_all_jobs()
+        self._stop_background_state()
         self.job_pool.shutdown(wait=False, cancel_futures=True)
         self.server_close()
 
@@ -365,7 +374,20 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             origin = (self.headers.get("Origin") or "").strip()
             sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-            if sec_site == "cross-site" or (origin and not _LOCAL_ORIGIN_RE.match(origin)):
+            referer = (self.headers.get("Referer") or "").strip()
+            ref_origin = ""
+            if not origin and referer:
+                ref_parts = urlsplit(referer)
+                ref_origin = (
+                    f"{ref_parts.scheme}://{ref_parts.netloc}"
+                    if ref_parts.scheme and ref_parts.netloc
+                    else "invalid"
+                )
+            if (
+                sec_site == "cross-site"
+                or (origin and not _LOCAL_ORIGIN_RE.match(origin))
+                or (ref_origin and not _LOCAL_ORIGIN_RE.match(ref_origin))
+            ):
                 self._send_json(403, {"detail": "Cross-origin rejected"}, is_api=True)
                 return False
         return True
@@ -379,7 +401,8 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         allowed_origin = self._origin_header()
         if allowed_origin:
             self.send_header("Access-Control-Allow-Origin", allowed_origin)
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def _send_json(self, status: int, payload: Any, *, is_api: bool = True) -> None:
@@ -393,12 +416,17 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json_body(self) -> dict[str, Any]:
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            self.close_connection = True
+            raise ValueError("Unsupported Transfer-Encoding")
         raw_len = (self.headers.get("Content-Length") or "0").strip()
         try:
             length = int(raw_len)
         except ValueError as exc:
+            self.close_connection = True
             raise ValueError("Invalid Content-Length header") from exc
         if length < 0 or length > _MAX_BODY_BYTES:
+            self.close_connection = True
             raise ValueError("Request body too large")
         if length == 0:
             return {}
@@ -496,6 +524,21 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, bundle.to_dict())
 
+    def _require_repo_summary(self, owner: str, repo: str) -> RepoSummary | None:
+        summary = self.server.store.get_repo(owner, repo)
+        if summary is None:
+            self._send_json(404, {"detail": "Repository not found"})
+            return None
+        return summary
+
+    def _require_job(self, job_id: str) -> AnalyzeJob | None:
+        with self.server.jobs_lock:
+            job = self.server.jobs.get(job_id)
+        if job is None:
+            self._send_json(404, {"detail": "Job not found"})
+            return None
+        return job
+
     @_route("GET", "/api/repos/{owner}/{repo}/source")
     def _handle_get_source(
         self, *, params: dict[str, str], query: dict[str, list[str]], **_: Any
@@ -505,9 +548,8 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Missing `path` query parameter")
         rel_input = rel_vals[0].strip()
 
-        summary = self.server.store.get_repo(params["owner"], params["repo"])
+        summary = self._require_repo_summary(params["owner"], params["repo"])
         if summary is None:
-            self._send_json(404, {"detail": "Repository not found"})
             return
 
         repo_path = Path(summary.source).resolve() if summary.source else None
@@ -520,16 +562,16 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         if is_sensitive_file(rel):
             self._send_json(403, {"detail": "Sensitive files are excluded"})
             return
-        if not target.is_file():
+        raw_bytes = read_bytes_nofollow(
+            target, max_bytes=MAX_ANALYZED_FILE_BYTES, allow_truncate=True
+        )
+        if raw_bytes is None:
             self._send_json(404, {"detail": "File not found"})
             return
-
-        with target.open("rb") as fh:
-            raw_bytes = fh.read(MAX_ANALYZED_FILE_BYTES + 1024)
         if b"\x00" in raw_bytes[:1024]:
             raise ValueError("Binary file cannot be displayed")
 
-        text = raw_bytes[:MAX_ANALYZED_FILE_BYTES].decode("utf-8", errors="replace")
+        text = raw_bytes.decode("utf-8", errors="replace")
         lang, _ = detect_language(rel)
         self._send_json(
             200,
@@ -546,9 +588,8 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     def _handle_get_diff(
         self, *, params: dict[str, str], query: dict[str, list[str]], **_: Any
     ) -> None:
-        summary = self.server.store.get_repo(params["owner"], params["repo"])
+        summary = self._require_repo_summary(params["owner"], params["repo"])
         if summary is None:
-            self._send_json(404, {"detail": "Repository not found"})
             return
 
         base_vals = query.get("base") or []
@@ -612,10 +653,8 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
 
     @_route("GET", "/api/jobs/{job_id}")
     def _handle_get_job(self, *, params: dict[str, str], **_: Any) -> None:
-        with self.server.jobs_lock:
-            job = self.server.jobs.get(params["job_id"])
+        job = self._require_job(params["job_id"])
         if job is None:
-            self._send_json(404, {"detail": "Job not found"})
             return
         with job.cond:
             self._send_json(
@@ -632,10 +671,8 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
 
     @_route("GET", "/api/jobs/{job_id}/events")
     def _handle_job_events(self, *, params: dict[str, str], **_: Any) -> None:
-        with self.server.jobs_lock:
-            job = self.server.jobs.get(params["job_id"])
+        job = self._require_job(params["job_id"])
         if job is None:
-            self._send_json(404, {"detail": "Job not found"})
             return
 
         self.send_response(200)
@@ -757,6 +794,8 @@ def create_server(
     auto_exit_grace: float = 15.0,
 ) -> TransitHTTPServer:
     """Instantiate a configured `TransitHTTPServer` bound to `(host, port)`."""
+    if host.strip().lower() not in {"127.0.0.1", "localhost"}:
+        raise ValueError(f"CodeMetro only binds to localhost/127.0.0.1, got: {host}")
     return TransitHTTPServer(
         (host, port),
         store=store,

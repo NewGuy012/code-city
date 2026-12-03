@@ -118,6 +118,9 @@ def test_stdlib_http_server_routes_sse_security_and_static_export(tmp_path: Path
         for bad_host in ("evil.example:8787", "testserver:80"):
             assert _http_req(f"{base}/api/health", headers={"Host": bad_host})[0] == 403
         assert _http_req(f"{base}/api/repos", headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
+        assert (
+            _http_req(f"{base}/api/repos", headers={"Referer": "https://evil.example/"})[0] == 403
+        )
 
         csrf_status, _, _ = _http_req(
             f"{base}/api/analyze",
@@ -126,15 +129,24 @@ def test_stdlib_http_server_routes_sse_security_and_static_export(tmp_path: Path
             headers={"Origin": "https://evil.example"},
         )
         assert csrf_status == 403
+        assert (
+            _http_req(
+                f"{base}/api/analyze",
+                method="POST",
+                headers={"Content-Length": str(2 * 1024 * 1024)},
+            )[0]
+            == 400
+        )
 
         # Background analyze + SSE stream
-        st_an, _, raw_an = _http_req(
+        st_an, an_hdrs, raw_an = _http_req(
             f"{base}/api/analyze",
             method="POST",
             body={"source": str(repo_dir), "owner": "acme", "repo": "poly", "llm_mode": "off"},
             headers={"Origin": "http://127.0.0.1:5173"},
         )
         assert st_an == 200
+        assert an_hdrs.get("vary") == "Origin"
         job_id = json.loads(raw_an)["job_id"]
 
         for _ in range(80):

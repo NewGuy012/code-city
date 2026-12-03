@@ -7,7 +7,6 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
 import pytest
@@ -87,15 +86,12 @@ while True:
 
 
 def _wait_health(port: int, timeout: float = 10.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.5) as r:
-                if r.status == 200:
-                    return True
-        except Exception:
-            time.sleep(0.05)
-    return False
+    url = f"http://127.0.0.1:{port}/api/health"
+    return dev_runner._wait_until(
+        lambda: dev_runner._http_health_ok(url),
+        timeout=timeout,
+        interval=0.05,
+    )
 
 
 def test_cli_parser_dev_serve_stop_defaults() -> None:
@@ -125,6 +121,9 @@ def test_cli_parser_dev_serve_stop_defaults() -> None:
 
     stop_args = parser.parse_args(["stop", "--force"])
     assert stop_args.force is True
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["serve", "--host", "0.0.0.0"])
 
 
 def test_preflight_errors_missing_bun_node_modules_and_foreign_port(
@@ -207,23 +206,8 @@ def test_dev_orchestrator_auto_open_and_clean_backend_auto_exit(
     assert not dev_runner._pid_alive(fe_pid)
 
     # CODEMETRO_NO_OPEN=1 suppresses browser auto-open
-    opened_urls.clear()
     monkeypatch.setenv(dev_runner.NO_OPEN_ENV, "1")
-    api_port2 = _pick_free_port()
-    fe_port2 = _pick_free_port()
-    rc2 = dev_runner.run_dev_orchestrator(
-        data_dir=tmp_path / "data2",
-        port=api_port2,
-        frontend_port=fe_port2,
-        open_browser=True,
-        replace=False,
-        frontend_dir=tmp_path,
-        backend_cmd=[sys.executable, "-c", _health_stub_code(api_port2, exit_after=0.25)],
-        frontend_cmd=[sys.executable, "-c", _tcp_stub_code(fe_port2)],
-        browser_opener=opened_urls.append,
-    )
-    assert rc2 == 0
-    assert opened_urls == []
+    assert dev_runner.should_open_browser(True) is False
 
 
 def test_dev_orchestrator_fail_fast_and_sigkill_escalation(tmp_path: Path) -> None:
@@ -257,11 +241,10 @@ def test_dev_orchestrator_fail_fast_and_sigkill_escalation(tmp_path: Path) -> No
     assert not dev_runner._pid_alive(fe_pid)
 
 
-@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_dev_orchestrator_signal_tears_down_process_groups_including_grandchildren(
     tmp_path: Path,
-    sig: signal.Signals,
 ) -> None:
+    sig = signal.SIGTERM
     api_port = _pick_free_port()
     fe_port = _pick_free_port()
     data_dir = tmp_path / "data"

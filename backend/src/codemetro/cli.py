@@ -25,13 +25,20 @@ def _bounded[TNum: (int, float)](kind: type[TNum], lo: TNum, hi: TNum) -> Callab
     return _parse
 
 
+def _local_host(raw: str) -> str:
+    cleaned = raw.strip()
+    if cleaned.lower() not in {"127.0.0.1", "localhost"}:
+        raise argparse.ArgumentTypeError("must be 127.0.0.1 or localhost")
+    return cleaned
+
+
 def _add_server_options(
     parser: argparse.ArgumentParser,
     *,
     open_default: bool,
     auto_exit_default: bool,
 ) -> None:
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", type=_local_host, default="127.0.0.1")
     parser.add_argument("--port", type=_bounded(int, 1, 65535), default=8787)
     parser.add_argument(
         "--open",
@@ -102,7 +109,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_dev.add_argument("--frontend-port", type=_bounded(int, 1, 65535), default=5173)
 
     p_stop = sub.add_parser("stop", help="Stop a running local CodeMetro server/dev session")
-    p_stop.add_argument("--host", default="127.0.0.1")
+    p_stop.add_argument("--host", type=_local_host, default="127.0.0.1")
     p_stop.add_argument("--port", type=_bounded(int, 1, 65535), default=8787)
     p_stop.add_argument("--frontend-port", type=_bounded(int, 1, 65535), default=5173)
     p_stop.add_argument(
