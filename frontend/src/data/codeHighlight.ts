@@ -1,6 +1,6 @@
 export type CodeTokenKind = "plain" | "keyword" | "string" | "comment" | "number" | "type";
 
-export interface CodeToken {
+interface CodeToken {
   text: string;
   kind: CodeTokenKind;
 }

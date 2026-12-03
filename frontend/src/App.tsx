@@ -99,6 +99,7 @@ export default function App() {
   );
   const defaultRepoSlugRef = useRef<string | null>(null);
   const diffSeqRef = useRef(0);
+  const repoSeqRef = useRef(0);
 
   const [editor, setEditor] = useState<EditorKind>(() => loadPreferredEditor());
   const [exporting, setExporting] = useState(false);
@@ -173,38 +174,49 @@ export default function App() {
     setVisitedStations(visited);
   }, []);
 
+  const applyLoadedBundle = useCallback(
+    (b: TransitBundle, options?: { hashState?: HashViewState; appMode?: AppMode }) => {
+      setBundle(b);
+      setActiveRoute(null);
+      setDiffActive(false);
+      setDiffBase(undefined);
+      setDiffPayload(null);
+
+      if (options?.hashState) {
+        applyHashToBundle(b, options.hashState);
+      } else {
+        clearActiveLine();
+        setActiveStepIndex(0);
+        setBlastRadius(null);
+        setLens("flow");
+        setVisitedStations(loadVisitedStations(b.repo.owner, b.repo.repo));
+      }
+
+      if ((options?.appMode ?? mode) === "live") {
+        void fetchDiffStatus(b.repo.owner, b.repo.repo, undefined, true);
+      }
+    },
+    [applyHashToBundle, clearActiveLine, fetchDiffStatus, mode],
+  );
+
   const loadRepo = useCallback(
     async (
       owner: string,
       repo: string,
       options?: { hashState?: HashViewState; appMode?: AppMode },
     ) => {
+      const seq = ++repoSeqRef.current;
       try {
         const b = await getRepoBundle(owner, repo);
-        setBundle(b);
-        setActiveRoute(null);
-        setDiffActive(false);
-        setDiffBase(undefined);
-        setDiffPayload(null);
-
-        if (options?.hashState) {
-          applyHashToBundle(b, options.hashState);
-        } else {
-          clearActiveLine();
-          setActiveStepIndex(0);
-          setBlastRadius(null);
-          setLens("flow");
-          setVisitedStations(loadVisitedStations(b.repo.owner, b.repo.repo));
-        }
-
-        if ((options?.appMode ?? mode) === "live") {
-          void fetchDiffStatus(b.repo.owner, b.repo.repo, undefined, true);
-        }
+        if (repoSeqRef.current !== seq) return;
+        applyLoadedBundle(b, options);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Failed to load repository", "error");
+        if (repoSeqRef.current === seq) {
+          showToast(err instanceof Error ? err.message : "Failed to load repository", "error");
+        }
       }
     },
-    [applyHashToBundle, clearActiveLine, fetchDiffStatus, mode, showToast],
+    [applyLoadedBundle, showToast],
   );
 
   // Initial bootstrap: Static Export vs Live Mode
@@ -218,10 +230,9 @@ export default function App() {
 
       if (staticRes.mode === "static" && staticRes.bundle) {
         setMode("static");
-        setBundle(staticRes.bundle);
         setRepos([staticRes.bundle.repo]);
         defaultRepoSlugRef.current = `${staticRes.bundle.repo.owner}/${staticRes.bundle.repo.repo}`;
-        applyHashToBundle(staticRes.bundle, initialHash);
+        applyLoadedBundle(staticRes.bundle, { hashState: initialHash, appMode: "static" });
         setHydrated(true);
         setLoading(false);
         return;
@@ -246,9 +257,7 @@ export default function App() {
           const target = requestedRepo ?? repoList[0];
           const b = await getRepoBundle(target.owner, target.repo);
           if (!cancelled) {
-            setBundle(b);
-            applyHashToBundle(b, initialHash);
-            void fetchDiffStatus(b.repo.owner, b.repo.repo, undefined, true);
+            applyLoadedBundle(b, { hashState: initialHash, appMode: "live" });
           }
         }
       } finally {
@@ -262,7 +271,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [applyHashToBundle, fetchDiffStatus]);
+  }, [applyLoadedBundle]);
 
   // Browser tab presence heartbeat for `codemetro serve --auto-exit` / `codemetro dev`
   useEffect(() => {
@@ -316,11 +325,13 @@ export default function App() {
   );
 
   const openLineAtStep = useCallback(
-    (lineId: string, stepIdx = 0) => {
+    (lineId: string, stepOrMatch: number | ((stop: StationStop) => boolean) = 0) => {
       if (!bundle) return;
       const line = bundle.lines.find((l) => l.id === lineId);
       if (!line) return;
-      const clampedIdx = Math.max(0, Math.min(line.stops.length - 1, stepIdx));
+      const rawIdx =
+        typeof stepOrMatch === "number" ? stepOrMatch : line.stops.findIndex(stepOrMatch);
+      const clampedIdx = Math.max(0, Math.min(line.stops.length - 1, rawIdx >= 0 ? rawIdx : 0));
       setActiveLineId(lineId);
       setActiveStepIndex(clampedIdx);
       setActiveLocalStop(null);
@@ -355,29 +366,34 @@ export default function App() {
 
   const handleJumpToFileOnLine = useCallback(
     (lineId: string, filePath: string) => {
-      if (!bundle) return;
-      const ln = bundle.lines.find((l) => l.id === lineId);
-      if (!ln) return;
-      const idx = ln.stops.findIndex((s) => s.file_path === filePath);
-      openLineAtStep(lineId, idx >= 0 ? idx : 0);
+      openLineAtStep(lineId, (s) => s.file_path === filePath);
     },
-    [bundle, openLineAtStep],
+    [openLineAtStep],
   );
 
   const handleInspectFile = useCallback(
     (filePath: string) => {
       if (!bundle) return;
-      for (const ln of bundle.lines) {
-        const idx = ln.stops.findIndex((s) => s.file_path === filePath);
-        if (idx >= 0) {
-          openLineAtStep(ln.id, idx);
-          return;
-        }
+      const hitLine = bundle.lines.find((ln) => ln.stops.some((s) => s.file_path === filePath));
+      if (hitLine) {
+        openLineAtStep(hitLine.id, (s) => s.file_path === filePath);
+        return;
       }
       setFileIndexTarget(filePath);
       setShowFileIndex(true);
     },
     [bundle, openLineAtStep],
+  );
+
+  const buildHashState = useCallback(
+    (repoSlug: string | null): HashViewState => ({
+      repoSlug,
+      lineId: activeLineId,
+      stopNumber: activeLineId ? activeStepIndex + 1 : null,
+      blastFile: blastRadius?.targetFile ?? null,
+      lens,
+    }),
+    [activeLineId, activeStepIndex, blastRadius, lens],
   );
 
   // Sync navigation state to URL hash for bookmarkable & shareable deep links
@@ -392,13 +408,7 @@ export default function App() {
       currentSlug !== defaultRepoSlugRef.current ||
       hasExplicitRepo;
 
-    const nextHash = serializeHashState({
-      repoSlug: hasCustomView ? currentSlug : null,
-      lineId: activeLineId,
-      stopNumber: activeLineId ? activeStepIndex + 1 : null,
-      blastFile: blastRadius?.targetFile ?? null,
-      lens,
-    });
+    const nextHash = serializeHashState(buildHashState(hasCustomView ? currentSlug : null));
     if (window.location.hash !== nextHash) {
       window.history.replaceState(
         null,
@@ -406,7 +416,7 @@ export default function App() {
         nextHash || `${window.location.pathname}${window.location.search}`,
       );
     }
-  }, [hydrated, bundle, activeLineId, activeStepIndex, blastRadius, lens]);
+  }, [hydrated, bundle, activeLineId, blastRadius, lens, buildHashState]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -469,13 +479,7 @@ export default function App() {
 
   const handleCopyDeepLink = useCallback(() => {
     if (!bundle) return;
-    const hash = serializeHashState({
-      repoSlug: `${bundle.repo.owner}/${bundle.repo.repo}`,
-      lineId: activeLineId,
-      stopNumber: activeLineId ? activeStepIndex + 1 : null,
-      blastFile: blastRadius?.targetFile ?? null,
-      lens,
-    });
+    const hash = serializeHashState(buildHashState(`${bundle.repo.owner}/${bundle.repo.repo}`));
     const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard
@@ -483,7 +487,7 @@ export default function App() {
         .then(() => showToast("Deep link copied to clipboard"))
         .catch(() => {});
     }
-  }, [bundle, activeLineId, activeStepIndex, blastRadius, lens, showToast]);
+  }, [bundle, buildHashState, showToast]);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K Route Finder, Esc back to Overview, Up/Down step stations
   useEffect(() => {
@@ -501,8 +505,8 @@ export default function App() {
       }
 
       if (e.key === "Escape") {
-        if (showAnalyze) setShowAnalyze(false);
-        else if (showRouteFinder) setShowRouteFinder(false);
+        if (showAnalyze) return;
+        if (showRouteFinder) setShowRouteFinder(false);
         else if (showFileIndex) setShowFileIndex(false);
         else if (activeLineId) clearActiveLine();
         return;
@@ -652,12 +656,9 @@ export default function App() {
               activeStepIndex={activeStepIndex}
               onSelectStep={handleStepSelect}
               onBackOverview={clearActiveLine}
-              onHopToLine={(targetLineId, stationId) => {
-                const targetLine = bundle.lines.find((l) => l.id === targetLineId);
-                if (!targetLine) return;
-                const idx = targetLine.stops.findIndex((s) => s.id === stationId);
-                openLineAtStep(targetLineId, idx >= 0 ? idx : 0);
-              }}
+              onHopToLine={(targetLineId, stationId) =>
+                openLineAtStep(targetLineId, (s) => s.id === stationId)
+              }
               onCopyLink={handleCopyDeepLink}
             />
 
@@ -712,11 +713,7 @@ export default function App() {
                 diffOverlay={diffOverlay}
                 onChangeLens={setLens}
                 onSelectLine={(lineId) => openLineAtStep(lineId, 0)}
-                onSelectStation={(lineId, stop) => {
-                  const ln = bundle.lines.find((l) => l.id === lineId);
-                  const idx = ln ? ln.stops.findIndex((s) => s.id === stop.id) : 0;
-                  openLineAtStep(lineId, idx >= 0 ? idx : 0);
-                }}
+                onSelectStation={(lineId, stop) => openLineAtStep(lineId, (s) => s.id === stop.id)}
               />
             </div>
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type AppMode, getFileSource } from "../data/apiClient";
 import { type CodeTokenKind, tokenizeCodeLines } from "../data/codeHighlight";
-import { buildRepoFileUri } from "../data/editorLinks";
+import { buildRepoFileUri, fileBasename } from "../data/editorLinks";
 import type {
   BlastRadiusResult,
   CodeWindow,
@@ -64,16 +64,17 @@ export function SpotlightCodePane({
   }, []);
 
   useEffect(() => {
+    setViewFullFile(snippet === null);
+  }, [targetFile, snippet]);
+
+  useEffect(() => {
     let cancelled = false;
     setSourceError(null);
     setFullSource(null);
-    setViewFullFile(snippet === null);
 
     void getFileSource(bundle.repo.owner, bundle.repo.repo, targetFile, mode, bundle)
       .then((payload) => {
-        if (!cancelled) {
-          setFullSource(payload);
-        }
+        if (!cancelled) setFullSource(payload);
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -84,7 +85,7 @@ export function SpotlightCodePane({
     return () => {
       cancelled = true;
     };
-  }, [bundle, mode, targetFile, snippet]);
+  }, [bundle, mode, targetFile]);
 
   const activeContent = useMemo(() => {
     if (viewFullFile && fullSource) {
@@ -222,65 +223,68 @@ export function SpotlightCodePane({
       {isBlastActive && blastRadius && (
         <div className="shrink-0 border-b border-amber-500/25 bg-amber-950/20 px-4 py-2 text-[11px] flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className="font-semibold text-amber-300">Blast Radius:</span>
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-amber-200/90">Callers ({blastRadius.upstreamFiles.length}):</span>
-            {blastRadius.upstreamFiles.length === 0 ? (
-              <span className="text-slate-400">none</span>
-            ) : (
-              blastRadius.upstreamFiles.slice(0, 5).map((fp) => (
-                <button
-                  key={`up-${fp}`}
-                  type="button"
-                  onClick={() => onInspectFile?.(fp)}
-                  className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-amber-100 hover:border-amber-400 hover:bg-amber-500/20 transition"
-                  title={`Inspect ${fp}`}
-                >
-                  {fp.split("/").pop() || fp}
-                </button>
-              ))
-            )}
-            {blastRadius.upstreamFiles.length > 5 && (
-              <span className="text-amber-300/75">+{blastRadius.upstreamFiles.length - 5}</span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-rose-200/90">
-              Downstream ({blastRadius.downstreamFiles.length}):
-            </span>
-            {blastRadius.downstreamFiles.length === 0 ? (
-              <span className="text-slate-400">none</span>
-            ) : (
-              blastRadius.downstreamFiles.slice(0, 5).map((fp) => (
-                <button
-                  key={`dn-${fp}`}
-                  type="button"
-                  onClick={() => onInspectFile?.(fp)}
-                  className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-rose-100 hover:border-rose-400 hover:bg-rose-500/20 transition"
-                  title={`Inspect ${fp}`}
-                >
-                  {fp.split("/").pop() || fp}
-                </button>
-              ))
-            )}
-            {blastRadius.downstreamFiles.length > 5 && (
-              <span className="text-rose-300/75">+{blastRadius.downstreamFiles.length - 5}</span>
-            )}
-          </div>
-          {blastRadius.linkedTests.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="text-emerald-300">Tests ({blastRadius.linkedTests.length}):</span>
-              {blastRadius.linkedTests.slice(0, 3).map((fp) => (
-                <button
-                  key={`tst-${fp}`}
-                  type="button"
-                  onClick={() => onInspectFile?.(fp)}
-                  className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-emerald-100 hover:border-emerald-400 hover:bg-emerald-500/20 transition"
-                  title={`Inspect ${fp}`}
-                >
-                  {fp.split("/").pop() || fp}
-                </button>
-              ))}
-            </div>
+          {(
+            [
+              {
+                key: "up",
+                label: "Callers",
+                files: blastRadius.upstreamFiles,
+                limit: 5,
+                showEmpty: true,
+                labelCls: "text-amber-200/90",
+                btnCls:
+                  "border-amber-500/35 bg-amber-500/10 text-amber-100 hover:border-amber-400 hover:bg-amber-500/20",
+                moreCls: "text-amber-300/75",
+              },
+              {
+                key: "dn",
+                label: "Downstream",
+                files: blastRadius.downstreamFiles,
+                limit: 5,
+                showEmpty: true,
+                labelCls: "text-rose-200/90",
+                btnCls:
+                  "border-rose-500/35 bg-rose-500/10 text-rose-100 hover:border-rose-400 hover:bg-rose-500/20",
+                moreCls: "text-rose-300/75",
+              },
+              {
+                key: "tst",
+                label: "Tests",
+                files: blastRadius.linkedTests,
+                limit: 3,
+                showEmpty: false,
+                labelCls: "text-emerald-300",
+                btnCls:
+                  "border-emerald-500/35 bg-emerald-500/10 text-emerald-100 hover:border-emerald-400 hover:bg-emerald-500/20",
+                moreCls: "text-emerald-300/75",
+              },
+            ] as const
+          ).map((grp) =>
+            grp.files.length === 0 && !grp.showEmpty ? null : (
+              <div key={grp.key} className="flex flex-wrap items-center gap-1">
+                <span className={grp.labelCls}>
+                  {grp.label} ({grp.files.length}):
+                </span>
+                {grp.files.length === 0 ? (
+                  <span className="text-slate-400">none</span>
+                ) : (
+                  grp.files.slice(0, grp.limit).map((fp) => (
+                    <button
+                      key={`${grp.key}-${fp}`}
+                      type="button"
+                      onClick={() => onInspectFile?.(fp)}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10.5px] transition ${grp.btnCls}`}
+                      title={`Inspect ${fp}`}
+                    >
+                      {fileBasename(fp)}
+                    </button>
+                  ))
+                )}
+                {grp.files.length > grp.limit && (
+                  <span className={grp.moreCls}>+{grp.files.length - grp.limit}</span>
+                )}
+              </div>
+            ),
           )}
         </div>
       )}

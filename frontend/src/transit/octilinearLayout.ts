@@ -26,7 +26,7 @@ export interface SeamMarker {
   toFile: string;
 }
 
-export interface LayoutLine {
+interface LayoutLine {
   line: TransitLine;
   polyline: Point[];
   svgPath: string;
@@ -34,7 +34,7 @@ export interface LayoutLine {
   seams: SeamMarker[];
 }
 
-export interface TransitMapLayout {
+interface TransitMapLayout {
   width: number;
   height: number;
   lines: LayoutLine[];
@@ -46,6 +46,7 @@ const PAD_X = 112;
 const PAD_Y = 92;
 const CORNER_RADIUS = 14;
 const PARALLEL_GAP = 6;
+const HTTP_SEAM_LABEL_RE = /^(GET|POST|PUT|DELETE|PATCH|ROUTE)\s+\//;
 
 interface SegmentRef {
   lineIdx: number;
@@ -97,10 +98,8 @@ function segmentsOverlapAlongCorridor(a0: Point, a1: Point, b0: Point, b1: Point
   return Math.min(aMax, bMax) - Math.max(aMin, bMin) > 8;
 }
 
-/**
- * Expand arbitrary `(x, y)` anchor points into strictly octilinear (0, 45, or 90 deg) vertices.
- */
-export function expandOctilinearPoints(points: Point[]): Point[] {
+/** Expand anchor points into strictly octilinear (0/45/90 deg) vertices. */
+function expandOctilinearPoints(points: Point[]): Point[] {
   if (points.length <= 1) return [...points];
   const expanded: Point[] = [{ ...points[0] }];
   for (let i = 1; i < points.length; i += 1) {
@@ -129,7 +128,7 @@ export function expandOctilinearPoints(points: Point[]): Point[] {
   return expanded;
 }
 
-export function buildRoundedSvgPath(points: Point[], radius = CORNER_RADIUS): string {
+function buildRoundedSvgPath(points: Point[], radius = CORNER_RADIUS): string {
   if (points.length === 0) return "";
   if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
   const cmds: string[] = [`M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`];
@@ -526,11 +525,8 @@ export function computeOctilinearLayout(
       const edgeLbl = cur.stop.edge_to_next ?? "";
       const seamKey = `${cur.stop.file_path}->${nxt.stop.file_path}`;
       const mapLbl = httpSeamMap.get(seamKey);
-      const isHttp =
-        cur.stop.role === "seam" ||
-        /^(GET|POST|PUT|DELETE|PATCH|ROUTE)\s+\//.test(edgeLbl) ||
-        mapLbl !== undefined;
-      if (isHttp) {
+      const hasHttpLabel = HTTP_SEAM_LABEL_RE.test(edgeLbl);
+      if (cur.stop.role === "seam" || hasHttpLabel || mapLbl !== undefined) {
         const segMid = pointAtProgress(
           expandOctilinearPoints([
             { x: cur.x, y: cur.y },
@@ -538,13 +534,10 @@ export function computeOctilinearLayout(
           ]),
           0.5,
         );
-        const seamLabel = /^(GET|POST|PUT|DELETE|PATCH|ROUTE)\s+\//.test(edgeLbl)
-          ? edgeLbl
-          : mapLbl || edgeLbl || "HTTP";
         seams.push({
           x: segMid.x,
           y: segMid.y,
-          label: seamLabel,
+          label: hasHttpLabel ? edgeLbl : mapLbl || edgeLbl || "HTTP",
           fromFile: cur.stop.file_path,
           toFile: nxt.stop.file_path,
         });
@@ -631,14 +624,10 @@ function resolveLabelCollisions(layoutLines: LayoutLine[]): void {
   for (const st of ordered) {
     const pref = st.labelSide;
     const opp: "top" | "bottom" = pref === "top" ? "bottom" : "top";
-    const candidates: Array<{ side: "top" | "bottom"; offsetY: number }> = [
-      { side: pref, offsetY: 0 },
-      { side: opp, offsetY: 0 },
-      { side: pref, offsetY: pref === "top" ? -15 : 15 },
-      { side: opp, offsetY: opp === "top" ? -15 : 15 },
-      { side: pref, offsetY: pref === "top" ? -30 : 30 },
-      { side: opp, offsetY: opp === "top" ? -30 : 30 },
-    ];
+    const candidates = [0, 15, 30].flatMap((mag) => [
+      { side: pref, offsetY: pref === "top" ? -mag : mag },
+      { side: opp, offsetY: opp === "top" ? -mag : mag },
+    ]);
 
     let chosen = candidates[0];
     let chosenBox = estimateStationLabelBox(st, chosen.side, chosen.offsetY);

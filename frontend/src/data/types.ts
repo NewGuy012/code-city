@@ -1,23 +1,23 @@
-export type RepoKind = "fullstack" | "web_api" | "cli" | "frontend" | "library";
+type RepoKind = "fullstack" | "web_api" | "cli" | "frontend" | "library";
 
-export type StationRole = "entry" | "handler" | "service" | "data" | "ui" | "seam" | "output";
+type StationRole = "entry" | "handler" | "service" | "data" | "ui" | "seam" | "output";
 
 export type EdgeKind = "call" | "import" | "http_seam" | "test_link";
 
-export type LocalRelation = "helper" | "data_model" | "test" | "callee";
+type LocalRelation = "helper" | "data_model" | "test" | "callee";
 
 export type EditorKind = "vscode" | "cursor";
 
 export type MapLens = "flow" | "hotspots" | "bus_factor" | "tests";
 
-export interface GitSignals {
+interface GitSignals {
   churn_90d: number;
   bugfix_commits_90d: number;
   distinct_authors_90d: number;
   cochange_files: string[];
 }
 
-export interface SymbolNode {
+interface SymbolNode {
   id: string;
   file_path: string;
   name: string;
@@ -44,8 +44,6 @@ export interface CodeWindow {
   language: string;
   start_line: number;
   end_line: number;
-  highlight_start: number;
-  highlight_end: number;
   code: string;
 }
 
@@ -95,12 +93,10 @@ export interface FileEntry {
   file_path: string;
   language: string;
   sloc: number;
-  symbol_count: number;
   is_test: boolean;
   summary: string;
   line_ids: string[];
   imports: string[];
-  imported_by: string[];
   git_signals: GitSignals;
   symbols: SymbolNode[];
 }
@@ -111,7 +107,6 @@ export interface RepoSummary {
   name: string;
   source: string;
   commit_sha: string;
-  committed_at: string;
   analyzed_at: string;
   repo_kind: RepoKind;
   overview: string;
@@ -162,8 +157,6 @@ export interface AnalyzeProgressEvent {
 
 export interface BlastRadiusResult {
   targetFile: string;
-  upstreamDepths: Record<string, number>;
-  downstreamDepths: Record<string, number>;
   upstreamFiles: string[];
   downstreamFiles: string[];
   affectedLineIds: string[];
@@ -200,16 +193,13 @@ export interface RepoDiffPayload {
 
 export interface DiffImpactResult {
   changedFiles: string[];
-  indexedChangedFiles: string[];
   unindexedChangedFiles: string[];
   impactedUpstreamFiles: string[];
   affectedLineIds: string[];
-  affectedHubIds: string[];
   linkedTests: string[];
 }
 
 export interface StationMetricSummary {
-  filePath: string;
   churn90d: number;
   bugfix90d: number;
   authors90d: number;

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { fileBasename } from "../data/editorLinks";
 import type { BlastRadiusResult, LocalStop, StationStop, TransitLine } from "../data/types";
 import { Icon } from "./Icons";
 
@@ -259,7 +260,7 @@ export function ScrollyStepper({
                       className="inline-flex max-w-full truncate items-center gap-1 rounded bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300 border border-slate-800 hover:border-cyan-500/40 hover:text-cyan-200 transition"
                       title={`Co-changed frequently with ${stop.file_path}`}
                     >
-                      co-change: {cf.split("/").pop()}
+                      co-change: {fileBasename(cf)}
                     </button>
                   ))}
                 </div>

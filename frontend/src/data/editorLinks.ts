@@ -26,7 +26,11 @@ export function savePreferredEditor(editor: EditorKind): void {
   writeStorage(EDITOR_STORAGE_KEY, editor);
 }
 
-export function buildEditorUri(editor: EditorKind, absPath: string, line = 1): string {
+export function fileBasename(filePath: string): string {
+  return filePath.split("/").pop() || filePath;
+}
+
+function buildEditorUri(editor: EditorKind, absPath: string, line = 1): string {
   const normalized = absPath.replace(/\\/g, "/");
   const prefixed = normalized.startsWith("/") ? normalized : `/${normalized}`;
   const encoded = prefixed

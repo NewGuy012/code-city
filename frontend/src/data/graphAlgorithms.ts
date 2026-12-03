@@ -30,6 +30,17 @@ function bfsDepths(
   return depths;
 }
 
+function collectTestLinks(bundle: TransitBundle): Map<string, Set<string>> {
+  const byTarget = new Map<string, Set<string>>();
+  for (const edge of bundle.edges) {
+    if (edge.kind !== "test_link") continue;
+    const set = byTarget.get(edge.target_file) ?? new Set<string>();
+    set.add(edge.source_file);
+    byTarget.set(edge.target_file, set);
+  }
+  return byTarget;
+}
+
 function buildFileAdjacency(bundle: TransitBundle): {
   forward: Map<string, Set<string>>;
   reverse: Map<string, Set<string>>;
@@ -37,7 +48,6 @@ function buildFileAdjacency(bundle: TransitBundle): {
 } {
   const forward = new Map<string, Set<string>>();
   const reverse = new Map<string, Set<string>>();
-  const testLinksByTarget = new Map<string, Set<string>>();
   const testFiles = new Set(bundle.files.filter((f) => f.is_test).map((f) => f.file_path));
 
   const addDir = (src: string, dst: string) => {
@@ -49,13 +59,7 @@ function buildFileAdjacency(bundle: TransitBundle): {
   };
 
   for (const edge of bundle.edges) {
-    if (edge.kind === "test_link") {
-      if (!testLinksByTarget.has(edge.target_file)) {
-        testLinksByTarget.set(edge.target_file, new Set());
-      }
-      testLinksByTarget.get(edge.target_file)?.add(edge.source_file);
-      continue;
-    }
+    if (edge.kind === "test_link") continue;
     if (testFiles.has(edge.source_file) || testFiles.has(edge.target_file)) continue;
     addDir(edge.source_file, edge.target_file);
   }
@@ -67,19 +71,31 @@ function buildFileAdjacency(bundle: TransitBundle): {
     }
   }
 
-  return { forward, reverse, testLinksByTarget };
+  return { forward, reverse, testLinksByTarget: collectTestLinks(bundle) };
 }
 
-/**
- * Compute upstream callers, downstream dependencies, affected Transit Lines, and linked tests.
- */
+function collectLinesAndTests(
+  bundle: TransitBundle,
+  impactedFiles: Set<string>,
+  testLinksByTarget: Map<string, Set<string>>,
+): { affectedLineIds: string[]; linkedTests: string[] } {
+  const affectedLineIds = bundle.lines
+    .filter((line) => line.stops.some((stop) => impactedFiles.has(stop.file_path)))
+    .map((line) => line.id);
+  const tests = new Set<string>();
+  for (const fp of impactedFiles) {
+    for (const t of testLinksByTarget.get(fp) ?? []) tests.add(t);
+  }
+  return { affectedLineIds, linkedTests: Array.from(tests).sort() };
+}
+
+/** Compute upstream callers, downstream dependencies, affected lines, and linked tests. */
 export function computeBlastRadius(
   bundle: TransitBundle,
   targetFile: string,
   maxDepth = 3,
 ): BlastRadiusResult {
   const { forward, reverse, testLinksByTarget } = buildFileAdjacency(bundle);
-
   const upstreamDepths = bfsDepths(targetFile, reverse, maxDepth);
   const downstreamDepths = bfsDepths(targetFile, forward, maxDepth);
 
@@ -88,35 +104,19 @@ export function computeBlastRadius(
 
   const upstreamFiles = byDepthThenName(upstreamDepths);
   const downstreamFiles = byDepthThenName(downstreamDepths);
-
   const impactedSet = new Set<string>([targetFile, ...upstreamFiles, ...downstreamFiles]);
-  const affectedLineIds = bundle.lines
-    .filter((line) => line.stops.some((stop) => impactedSet.has(stop.file_path)))
-    .map((line) => line.id);
-
-  const tests = new Set<string>();
-  for (const f of impactedSet) {
-    for (const t of testLinksByTarget.get(f) ?? []) {
-      tests.add(t);
-    }
-  }
 
   return {
     targetFile,
-    upstreamDepths,
-    downstreamDepths,
     upstreamFiles,
     downstreamFiles,
-    affectedLineIds,
-    linkedTests: Array.from(tests).sort(),
+    ...collectLinesAndTests(bundle, impactedSet, testLinksByTarget),
   };
 }
 
-/**
- * Compute normalized churn, bus-factor, and linked-test coverage metrics per file.
- */
+/** Compute normalized churn, bus-factor, and linked-test coverage metrics per file. */
 export function computeStationMetrics(bundle: TransitBundle): Record<string, StationMetricSummary> {
-  const { testLinksByTarget } = buildFileAdjacency(bundle);
+  const testLinksByTarget = collectTestLinks(bundle);
   const signalsByFile = new Map(bundle.files.map((fe) => [fe.file_path, fe.git_signals]));
 
   for (const line of bundle.lines) {
@@ -137,7 +137,6 @@ export function computeStationMetrics(bundle: TransitBundle): Record<string, Sta
   for (const [filePath, sig] of signalsByFile.entries()) {
     const rawHeat = sig.churn_90d + sig.bugfix_commits_90d * 2;
     out[filePath] = {
-      filePath,
       churn90d: sig.churn_90d,
       bugfix90d: sig.bugfix_commits_90d,
       authors90d: sig.distinct_authors_90d,
@@ -149,9 +148,7 @@ export function computeStationMetrics(bundle: TransitBundle): Record<string, Sta
   return out;
 }
 
-/**
- * Map changed git files to upstream callers, impacted Transit Lines, Transfer Hubs, and tests.
- */
+/** Map changed git files to upstream callers, impacted Transit Lines, and linked tests. */
 export function computeDiffImpact(bundle: TransitBundle, changedFiles: string[]): DiffImpactResult {
   const uniqueChanged = Array.from(new Set(changedFiles.filter(Boolean))).sort();
   const indexedSet = new Set(bundle.files.map((fe) => fe.file_path));
@@ -163,54 +160,19 @@ export function computeDiffImpact(bundle: TransitBundle, changedFiles: string[])
   const upstreamSet = new Set<string>();
 
   for (const cf of indexedChangedFiles) {
-    const depths = bfsDepths(cf, reverse, 2);
-    for (const up of Object.keys(depths)) {
-      if (!changedSet.has(up)) {
-        upstreamSet.add(up);
-      }
+    for (const up of Object.keys(bfsDepths(cf, reverse, 2))) {
+      if (!changedSet.has(up)) upstreamSet.add(up);
     }
   }
 
   const impactedUpstreamFiles = Array.from(upstreamSet).sort();
   const impactedAll = new Set([...uniqueChanged, ...impactedUpstreamFiles]);
 
-  const affectedLineIds = bundle.lines
-    .filter((line) => line.stops.some((stop) => impactedAll.has(stop.file_path)))
-    .map((line) => line.id);
-
-  const stationLineCounts = new Map<string, Set<string>>();
-  for (const line of bundle.lines) {
-    for (const stop of line.stops) {
-      const set = stationLineCounts.get(stop.id) ?? new Set<string>();
-      set.add(line.id);
-      stationLineCounts.set(stop.id, set);
-    }
-  }
-
-  const affectedHubSet = new Set<string>();
-  for (const line of bundle.lines) {
-    for (const stop of line.stops) {
-      if ((stationLineCounts.get(stop.id)?.size ?? 0) >= 2 && impactedAll.has(stop.file_path)) {
-        affectedHubSet.add(stop.id);
-      }
-    }
-  }
-
-  const tests = new Set<string>();
-  for (const fp of impactedAll) {
-    for (const t of testLinksByTarget.get(fp) ?? []) {
-      tests.add(t);
-    }
-  }
-
   return {
     changedFiles: uniqueChanged,
-    indexedChangedFiles,
     unindexedChangedFiles,
     impactedUpstreamFiles,
-    affectedLineIds,
-    affectedHubIds: Array.from(affectedHubSet).sort(),
-    linkedTests: Array.from(tests).sort(),
+    ...collectLinesAndTests(bundle, impactedAll, testLinksByTarget),
   };
 }
 
@@ -258,10 +220,7 @@ function bfsPath(
   return null;
 }
 
-/**
- * Find the shortest dependency route from `fromFile` to `toFile` across `call`, `http_seam`,
- * and `import` edges, falling back to an undirected link if no directed path exists.
- */
+/** Shortest dependency route across call/http_seam/import edges, with undirected fallback. */
 export function findShortestRoute(
   bundle: TransitBundle,
   fromFile: string,
@@ -310,8 +269,10 @@ export function findShortestRoute(
     }
   }
 
-  for (const list of outEdges.values()) {
-    list.sort((a, b) => edgeWeight(a.edge) - edgeWeight(b.edge));
+  for (const adj of [outEdges, undirEdges]) {
+    for (const list of adj.values()) {
+      list.sort((a, b) => edgeWeight(a.edge) - edgeWeight(b.edge));
+    }
   }
 
   const directedHops = bfsPath(fromFile, toFile, (f) => outEdges.get(f) ?? []);

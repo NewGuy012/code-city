@@ -24,6 +24,17 @@ export function AnalyzeRepoPopover({
   const unsubRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        if (!running) onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [running, onClose]);
+
+  useEffect(() => {
     return () => {
       unsubRef.current?.();
     };

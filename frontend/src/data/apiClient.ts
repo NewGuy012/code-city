@@ -8,7 +8,7 @@ import type {
   TransitBundle,
 } from "./types";
 
-export interface StaticManifest {
+interface StaticManifest {
   mode: "static";
   schema_version: number;
   owner: string;
@@ -17,6 +17,17 @@ export interface StaticManifest {
   include_source?: boolean;
   data_file: string;
   generated_at: string;
+}
+
+function isSafeRelativeDataPath(raw: string): boolean {
+  const cleaned = raw.replace(/^\.\//, "");
+  return (
+    Boolean(cleaned) &&
+    !cleaned.startsWith("/") &&
+    !cleaned.includes("\\") &&
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned) &&
+    !cleaned.split("/").some((seg) => seg === ".." || seg === "")
+  );
 }
 
 export type AppMode = "live" | "static";
@@ -57,7 +68,6 @@ function excerptPayload(filePath: string, snippet: CodeWindow): SourceFilePayloa
 
 export async function detectStaticBundle(): Promise<{
   mode: AppMode;
-  manifest?: StaticManifest;
   bundle?: TransitBundle;
 }> {
   try {
@@ -70,9 +80,13 @@ export async function detectStaticBundle(): Promise<{
     if (manifest?.mode !== "static") {
       return { mode: "live" };
     }
-    const dataPath = manifest.data_file ? `./${manifest.data_file}` : "./data/repo.json";
+    const rawDataFile = manifest.data_file ? manifest.data_file.trim() : "data/repo.json";
+    if (!isSafeRelativeDataPath(rawDataFile)) {
+      return { mode: "live" };
+    }
+    const dataPath = `./${rawDataFile.replace(/^\.\//, "")}`;
     const bundle = await requestJson<TransitBundle>(dataPath, { cache: "no-store" });
-    return { mode: "static", manifest, bundle };
+    return { mode: "static", bundle };
   } catch {
     return { mode: "live" };
   }
@@ -205,6 +219,8 @@ export function subscribeJobEvents(
       events: AnalyzeProgressEvent[];
     }>(`/api/jobs/${encodeURIComponent(jobId)}`)
       .then((job) => {
+        if (finished) return;
+        finished = true;
         if (job.status === "completed") {
           const last = job.events[job.events.length - 1] ?? {
             stage: "completed",
@@ -218,7 +234,12 @@ export function subscribeJobEvents(
           onError(job.status === "failed" ? job.error || "Analysis failed" : "Lost stream");
         }
       })
-      .catch(() => onError("Lost connection to analysis stream"));
+      .catch(() => {
+        if (!finished) {
+          finished = true;
+          onError("Lost connection to analysis stream");
+        }
+      });
   };
 
   return () => {

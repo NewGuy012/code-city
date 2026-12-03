@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icons";
+import { fileBasename } from "../data/editorLinks";
 import type {
   BlastRadiusResult,
   CallEdge,
@@ -69,6 +70,7 @@ export function TransitMapSVG({
   onSelectLine,
 }: TransitMapSVGProps) {
   const layout = useMemo(() => computeOctilinearLayout(lines, edges), [lines, edges]);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const packetGroupRef = useRef<SVGGElement | null>(null);
   const packetHaloRef = useRef<SVGCircleElement | null>(null);
@@ -123,6 +125,18 @@ export function TransitMapSVG({
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
   }, [layout.lines, selectedLineId]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.1 : 0.91;
+      setZoom((z) => Math.max(0.55, Math.min(2.4, Number((z * factor).toFixed(2)))));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   const affectedLineSet = useMemo(() => new Set(blastRadius?.affectedLineIds ?? []), [blastRadius]);
   const upstreamSet = useMemo(() => new Set(blastRadius?.upstreamFiles ?? []), [blastRadius]);
@@ -182,15 +196,12 @@ export function TransitMapSVG({
   };
 
   const drawnHubMarkers = new Set<string>();
+  const hoveredMetric = hoveredStation ? stationMetrics[hoveredStation.stop.file_path] : undefined;
 
   return (
     <div
+      ref={containerRef}
       className="relative w-full h-full overflow-hidden rounded-xl border border-slate-800/90 bg-[#070b14] select-none"
-      onWheel={(e) => {
-        e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.1 : 0.91;
-        setZoom((z) => Math.max(0.55, Math.min(2.4, Number((z * factor).toFixed(2)))));
-      }}
       onMouseDown={(e) => {
         if (
           (e.target as HTMLElement).closest(
@@ -450,7 +461,7 @@ export function TransitMapSVG({
                       fontSize="9.5"
                       fontFamily="ui-monospace, monospace"
                     >
-                      {truncateLabel(pt.file.split("/").pop() || pt.file, 16)}
+                      {truncateLabel(fileBasename(pt.file), 16)}
                     </text>
                   </g>
                 ),
@@ -671,33 +682,17 @@ export function TransitMapSVG({
             <span className="text-slate-500 font-semibold">OUT</span>
             <span className="truncate">{hoveredStation.stop.output_summary}</span>
           </div>
-          {stationMetrics[hoveredStation.stop.file_path] && (
+          {hoveredMetric && (
             <div className="mt-2 pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-400">
-              <span>churn: {stationMetrics[hoveredStation.stop.file_path].churn90d}</span>
-              {stationMetrics[hoveredStation.stop.file_path].bugfix90d > 0 && (
-                <span className="text-rose-300">
-                  {stationMetrics[hoveredStation.stop.file_path].bugfix90d} bugfixes
-                </span>
+              <span>churn: {hoveredMetric.churn90d}</span>
+              {hoveredMetric.bugfix90d > 0 && (
+                <span className="text-rose-300">{hoveredMetric.bugfix90d} bugfixes</span>
               )}
-              <span
-                className={
-                  stationMetrics[hoveredStation.stop.file_path].isSingleAuthor
-                    ? "text-amber-300"
-                    : undefined
-                }
-              >
-                {stationMetrics[hoveredStation.stop.file_path].authors90d} author
-                {stationMetrics[hoveredStation.stop.file_path].authors90d === 1 ? "" : "s"}
+              <span className={hoveredMetric.isSingleAuthor ? "text-amber-300" : undefined}>
+                {hoveredMetric.authors90d} author{hoveredMetric.authors90d === 1 ? "" : "s"}
               </span>
-              <span
-                className={
-                  stationMetrics[hoveredStation.stop.file_path].testCount > 0
-                    ? "text-emerald-300"
-                    : "text-slate-500"
-                }
-              >
-                {stationMetrics[hoveredStation.stop.file_path].testCount} test
-                {stationMetrics[hoveredStation.stop.file_path].testCount === 1 ? "" : "s"}
+              <span className={hoveredMetric.testCount > 0 ? "text-emerald-300" : "text-slate-500"}>
+                {hoveredMetric.testCount} test{hoveredMetric.testCount === 1 ? "" : "s"}
               </span>
             </div>
           )}
@@ -713,7 +708,7 @@ export function TransitMapSVG({
             {hoveredSeam.label}
           </div>
           <div className="mt-1 font-mono text-[11px] text-slate-400 truncate">
-            {hoveredSeam.fromFile.split("/").pop()} → {hoveredSeam.toFile.split("/").pop()}
+            {fileBasename(hoveredSeam.fromFile)} → {fileBasename(hoveredSeam.toFile)}
           </div>
         </div>
       )}
@@ -803,7 +798,7 @@ export function TransitMapSVG({
                   className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-emerald-200 hover:border-emerald-400 transition"
                   title={`Inspect test ${tf}`}
                 >
-                  {tf.split("/").pop() || tf}
+                  {fileBasename(tf)}
                 </button>
               ))}
             </div>

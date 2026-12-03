@@ -43,12 +43,10 @@ function makeFile(filePath: string, imports: string[] = [], isTest = false): Fil
     file_path: filePath,
     language: filePath.endsWith(".py") ? "python" : "typescript",
     sloc: 20,
-    symbol_count: 1,
     is_test: isTest,
     summary: filePath,
     line_ids: isTest ? [] : ["line_1"],
     imports,
-    imported_by: [],
     git_signals: EMPTY_GIT,
     symbols: [],
   };
@@ -80,7 +78,6 @@ function makeTestBundle(): TransitBundle {
       name: "Demo",
       source: "/tmp/demo",
       commit_sha: "abc1234",
-      committed_at: "2026-06-01T00:00:00Z",
       analyzed_at: "2026-06-01T00:00:00Z",
       repo_kind: "fullstack",
       overview: "Demo app",
@@ -128,9 +125,8 @@ describe("graphAlgorithms & editorLinks", () => {
   test("computeBlastRadius traverses upstream callers, downstream callees, and linked tests", () => {
     const res = computeBlastRadius(makeTestBundle(), "api/server.py");
 
-    expect(res.upstreamDepths["web/client.ts"]).toBe(1);
-    expect(res.upstreamDepths["web/App.tsx"]).toBe(2);
-    expect(res.downstreamDepths["core/store.py"]).toBe(1);
+    expect(res.upstreamFiles).toEqual(["web/client.ts", "web/App.tsx"]);
+    expect(res.downstreamFiles).toEqual(["core/store.py"]);
     expect(res.affectedLineIds).toEqual(["line_1"]);
     expect(res.linkedTests).toEqual(["tests/test_server.py"]);
   });
@@ -198,11 +194,10 @@ describe("graphAlgorithms & editorLinks", () => {
     });
 
     const impact = computeDiffImpact(bundle, ["core/store.py", "README.md"]);
-    expect(impact.indexedChangedFiles).toEqual(["core/store.py"]);
+    expect(impact.changedFiles).toEqual(["README.md", "core/store.py"]);
     expect(impact.unindexedChangedFiles).toEqual(["README.md"]);
     expect(impact.impactedUpstreamFiles).toEqual(["api/server.py", "web/client.ts"]);
     expect(impact.affectedLineIds).toEqual(["line_1", "line_2"]);
-    expect(impact.affectedHubIds).toEqual(["api/server.py::handle", "core/store.py::save"]);
     expect(impact.linkedTests).toEqual(["tests/test_server.py"]);
   });
 

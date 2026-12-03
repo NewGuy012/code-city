@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { type AppMode } from "../data/apiClient";
-import { buildRepoFileUri } from "../data/editorLinks";
+import { buildRepoFileUri, fileBasename } from "../data/editorLinks";
 import type { BlastRadiusResult, EditorKind, FileEntry, TransitBundle } from "../data/types";
 import { Icon } from "./Icons";
 import { SpotlightCodePane } from "./SpotlightCodePane";
@@ -268,7 +268,7 @@ export function FileIndexDrawer({
                 editor={editor}
                 lineColor="#06b6d4"
                 targetFile={selectedFile.file_path}
-                targetTitle={selectedFile.file_path.split("/").pop() || selectedFile.file_path}
+                targetTitle={fileBasename(selectedFile.file_path)}
                 highlightStart={selectedFile.symbols[0]?.start_line ?? 1}
                 highlightEnd={selectedFile.symbols[0]?.end_line ?? 25}
                 snippet={null}

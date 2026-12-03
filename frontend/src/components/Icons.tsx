@@ -218,7 +218,7 @@ const ICONS = {
   ],
 } as const satisfies Record<string, readonly NodeSpec[]>;
 
-export type IconName = keyof typeof ICONS;
+type IconName = keyof typeof ICONS;
 
 export function Icon({
   name,
