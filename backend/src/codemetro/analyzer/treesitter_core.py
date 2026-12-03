@@ -9,7 +9,6 @@ import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import tree_sitter_go
 import tree_sitter_python
@@ -130,9 +129,13 @@ class AstFileInfo:
     file_path: str
     language: str
     sloc: int
-    symbol_count: int
     raw_imports: list[str] = field(default_factory=list)
-    signals: dict[str, Any] = field(default_factory=dict)
+    is_test: bool = False
+    has_main: bool = False
+    route_hints: bool = False
+    db_hints: bool = False
+    cli_hints: bool = False
+    ui_hints: bool = False
     module_doc: str = ""
     symbols: list[AstSymbolInfo] = field(default_factory=list)
     endpoints: list[str] = field(default_factory=list)
@@ -153,24 +156,6 @@ _FUNC_NODE_TYPES = frozenset(
     }
 )
 
-_TYPE_NODE_TYPES = frozenset(
-    {
-        "class_definition",
-        "class_declaration",
-        "interface_declaration",
-        "type_alias_declaration",
-        "enum_declaration",
-        "struct_item",
-        "enum_item",
-        "trait_item",
-        "impl_item",
-        "type_item",
-        "type_declaration",
-        "struct_type",
-        "interface_type",
-    }
-)
-
 _COMMENT_NODE_TYPES = frozenset({"comment", "line_comment", "block_comment"})
 
 _JSX_NODE_TYPES = frozenset({"jsx_element", "jsx_self_closing_element", "jsx_fragment"})
@@ -183,8 +168,7 @@ _ROUTE_RE = re.compile(
     re.I,
 )
 _DB_RE = re.compile(
-    r"\b(SELECT\s+.+\s+FROM|INSERT\s+INTO|CREATE\s+TABLE|"
-    r"sqlalchemy|prisma|drizzle|sqlx|gorm|pgx|sqlite|migrations?)\b",
+    r"\b(sqlalchemy|prisma|drizzle|sqlx|gorm|pgx|sqlite|migrations?)\b",
     re.I,
 )
 _CLI_RE = re.compile(
@@ -197,15 +181,12 @@ _BOILERPLATE_COMMENT_RE = re.compile(
     re.I,
 )
 _HTTP_DECORATOR_RE = re.compile(
-    r"""(?:@(?:app|router|bp|api)|\b(?:app|router|api))\.(get|post|put|delete|patch|route)\(\s*["'`]([^"'`\n]{1,100})["'`]""",
+    r"""(?:@(?:app|router|bp|api)|\b(?:app|router|api))\.(get|post|put|delete|patch|route|api_route)\(\s*["'`]([^"'`\n]{1,100})["'`]""",
     re.I,
 )
 _CUSTOM_ROUTE_DEC_RE = re.compile(
     r"""@_?route\(\s*["'](GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD|ROUTE)["']\s*,\s*["']([^"'\n]{1,100})["']""",
     re.I,
-)
-_API_ROUTE_RE = re.compile(
-    r"""(?:@(?:app|router|api)|\b(?:app|router|api|mux))\.(?:api_route|HandleFunc|Handle)\(\s*["'`]([^"'`\n]{1,100})["'`]"""
 )
 _CLI_SUBCMD_RE = re.compile(
     r"""(?:\.add_parser\(\s*["']([A-Za-z0-9_.:-]{1,40})["']|Use:\s*"([A-Za-z0-9_.:-]{1,40})")"""
@@ -449,8 +430,8 @@ def _clean_doc_text(raw: str, *, max_chars: int = 320) -> str:
     return truncate_text(" ".join(kept_lines), max_chars)
 
 
-def _extract_endpoints(text: str) -> list[str]:
-    """Extract bounded HTTP route paths and CLI subcommands from source text."""
+def _collect_endpoints(route_handlers: list[AstRouteHandler], text: str) -> list[str]:
+    """Collect bounded HTTP routes and CLI subcommands from AST handlers and CLI declarations."""
     found: list[str] = []
     seen: set[str] = set()
 
@@ -459,14 +440,8 @@ def _extract_endpoints(text: str) -> list[str]:
             seen.add(item)
             found.append(item)
 
-    for m in _HTTP_DECORATOR_RE.finditer(text):
-        method = m.group(1).upper()
-        path = m.group(2).strip()
-        _add(f"{method} {path}")
-    for m in _CUSTOM_ROUTE_DEC_RE.finditer(text):
-        _add(f"{m.group(1).upper()} {m.group(2).strip()}")
-    for m in _API_ROUTE_RE.finditer(text):
-        _add(f"ROUTE {m.group(1).strip()}")
+    for rh in route_handlers:
+        _add(f"{rh.method} {rh.path_pattern}")
     for m in _CLI_SUBCMD_RE.finditer(text):
         cmd = (m.group(1) or m.group(2) or "").strip()
         if cmd:
@@ -716,11 +691,31 @@ def _parse_decorator_route(dec_node: Node, source_bytes: bytes) -> tuple[str, st
         return m_custom.group(1).upper(), normalize_http_path(m_custom.group(2))
     m_http = _HTTP_DECORATOR_RE.search(raw)
     if m_http:
-        return m_http.group(1).upper(), normalize_http_path(m_http.group(2))
+        method = m_http.group(1).upper()
+        return ("ROUTE" if method == "API_ROUTE" else method), normalize_http_path(m_http.group(2))
     m_rust = re.search(r"""#\[(get|post|put|delete|patch|route)\(\s*["']([^"']+)["']""", raw, re.I)
     if m_rust:
         return m_rust.group(1).upper(), normalize_http_path(m_rust.group(2))
     return None
+
+
+def _append_decorator_routes(
+    nodes: list[Node],
+    source_bytes: bytes,
+    symbol_name: str,
+    routes: list[AstRouteHandler],
+) -> None:
+    for node in nodes:
+        parsed = _parse_decorator_route(node, source_bytes)
+        if parsed and parsed[1]:
+            routes.append(
+                AstRouteHandler(
+                    method=parsed[0],
+                    path_pattern=parsed[1],
+                    symbol_name=symbol_name,
+                    line=node.start_point[0] + 1,
+                )
+            )
 
 
 class _CommentTracker:
@@ -809,17 +804,7 @@ def _extract_ast_metadata(
                         signature=_extract_signature(target, source_bytes, grammar_key),
                     )
                 )
-                for dec in decorators:
-                    parsed = _parse_decorator_route(dec, source_bytes)
-                    if parsed and parsed[1]:
-                        routes.append(
-                            AstRouteHandler(
-                                method=parsed[0],
-                                path_pattern=parsed[1],
-                                symbol_name=name,
-                                line=dec.start_point[0] + 1,
-                            )
-                        )
+                _append_decorator_routes(decorators, source_bytes, name, routes)
             elif target.type == "class_definition":
                 name_node = target.child_by_field_name("name")
                 if name_node is None:
@@ -849,18 +834,8 @@ def _extract_ast_metadata(
                             m_name_node = m_fn.child_by_field_name("name") if m_fn else None
                             if m_fn and m_name_node:
                                 qual = f"{name}.{_node_text(m_name_node, source_bytes).strip()}"
-                                for dec in item.children:
-                                    if dec.type == "decorator":
-                                        parsed = _parse_decorator_route(dec, source_bytes)
-                                        if parsed and parsed[1]:
-                                            routes.append(
-                                                AstRouteHandler(
-                                                    method=parsed[0],
-                                                    path_pattern=parsed[1],
-                                                    symbol_name=qual,
-                                                    line=dec.start_point[0] + 1,
-                                                )
-                                            )
+                                decs = [c for c in item.children if c.type == "decorator"]
+                                _append_decorator_routes(decs, source_bytes, qual, routes)
 
     elif grammar_key in {"typescript", "tsx"}:
         lead_comments = []
@@ -1035,17 +1010,7 @@ def _extract_ast_metadata(
                             signature=_extract_signature(child, source_bytes, grammar_key),
                         )
                     )
-                    for attr in attrs:
-                        parsed = _parse_decorator_route(attr, source_bytes)
-                        if parsed and parsed[1]:
-                            routes.append(
-                                AstRouteHandler(
-                                    method=parsed[0],
-                                    path_pattern=parsed[1],
-                                    symbol_name=fname,
-                                    line=attr.start_point[0] + 1,
-                                )
-                            )
+                    _append_decorator_routes(attrs, source_bytes, fname, routes)
             elif child.type in {"struct_item", "enum_item", "trait_item", "type_item"}:
                 n = child.child_by_field_name("name")
                 if n is not None:
@@ -1222,17 +1187,29 @@ def _extract_method_from_args(args_node: Node | None, source_bytes: bytes, arg_i
     return m.group(1).upper() if m else "GET"
 
 
-def _extract_calls_and_seams(
+def _walk_calls_imports_and_flags(
     root: Node,
     source_bytes: bytes,
     grammar_key: str,
     node_symbol_map: dict[int, str],
     existing_routes: list[AstRouteHandler],
-) -> tuple[list[AstCallSite], list[AstRouteHandler], list[AstHttpCall]]:
-    """Walk AST to collect call sites, registration routes, and client HTTP calls."""
+) -> tuple[
+    list[str],
+    list[AstCallSite],
+    list[AstRouteHandler],
+    list[AstHttpCall],
+    bool,
+    bool,
+    bool,
+]:
+    """Walk AST once to collect imports, call sites, routes, HTTP calls, and structural flags."""
+    raw_imports_all: list[str] = []
     call_sites: list[AstCallSite] = []
     routes: list[AstRouteHandler] = list(existing_routes)
     http_calls: list[AstHttpCall] = []
+    has_jsx = False
+    ast_test_symbol = False
+    ast_main_symbol = False
 
     seen_calls: set[tuple[str, str, str, int]] = set()
     seen_routes: set[tuple[str, str, str]] = {
@@ -1350,10 +1327,36 @@ def _extract_calls_and_seams(
             _add_http(method, first_str, caller, line)
 
     def _walk(node: Node, current_symbol: str) -> None:
+        nonlocal has_jsx, ast_test_symbol, ast_main_symbol
         if grammar_key == "python" and node.type == "decorator":
             return
         sym = node_symbol_map.get(node.id, current_symbol)
         ntype = node.type
+        _collect_node_imports(node, source_bytes, grammar_key, raw_imports_all)
+
+        if ntype in _FUNC_NODE_TYPES:
+            fname = ""
+            name_node = node.child_by_field_name("name")
+            if name_node is not None:
+                fname = _node_text(name_node, source_bytes).strip()
+            elif node.parent is not None and node.parent.type == "variable_declarator":
+                var_name = node.parent.child_by_field_name("name")
+                if var_name is not None:
+                    fname = _node_text(var_name, source_bytes).strip()
+            if fname:
+                if fname.startswith("test_") or (grammar_key == "go" and fname.startswith("Test")):
+                    ast_test_symbol = True
+                if fname == "main" and grammar_key in {"go", "rust"}:
+                    ast_main_symbol = True
+        elif ntype in _JSX_NODE_TYPES:
+            has_jsx = True
+        elif (
+            ntype == "attribute_item"
+            and grammar_key == "rust"
+            and "#[test]" in _node_text(node, source_bytes)
+        ):
+            ast_test_symbol = True
+
         if ntype in {"call", "call_expression"}:
             _inspect_call(node, sym)
         elif ntype == "new_expression" and grammar_key in {"typescript", "tsx"}:
@@ -1378,7 +1381,8 @@ def _extract_calls_and_seams(
             _walk(child, sym)
 
     _walk(root, "__module__")
-    return call_sites, routes, http_calls
+    raw_imports = list(dict.fromkeys(imp for imp in raw_imports_all if imp))
+    return raw_imports, call_sites, routes, http_calls, has_jsx, ast_test_symbol, ast_main_symbol
 
 
 def analyze_file_ast(rel_path: str, text: str) -> AstFileInfo:
@@ -1393,98 +1397,43 @@ def analyze_file_ast(rel_path: str, text: str) -> AstFileInfo:
             file_path=rel_path,
             language=language,
             sloc=sloc,
-            symbol_count=len(non_ast_symbols),
-            raw_imports=[],
-            signals={
-                "has_main": False,
-                "is_test": _is_test_path(rel_path),
-                "route_hints": False,
-                "db_hints": language == "sql" or bool(_DB_RE.search(code_surface)),
-                "cli_hints": False,
-                "ui_hints": language in {"css", "html"},
-            },
+            is_test=_is_test_path(rel_path),
+            db_hints=language == "sql" or bool(_DB_RE.search(code_surface)),
+            ui_hints=language in {"css", "html"},
             module_doc=module_doc,
             symbols=non_ast_symbols,
         )
 
     source_bytes = text.encode("utf-8", errors="replace")
     root = _get_parser(grammar_key).parse(source_bytes).root_node
-
-    symbol_count = 0
-    has_jsx = False
-    ast_test_symbol = False
-    ast_main_symbol = False
-    raw_imports_all: list[str] = []
-
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        ntype = node.type
-        _collect_node_imports(node, source_bytes, grammar_key, raw_imports_all)
-
-        if ntype in _FUNC_NODE_TYPES:
-            symbol_count += 1
-            fname = ""
-            name_node = node.child_by_field_name("name")
-            if name_node is not None:
-                fname = _node_text(name_node, source_bytes).strip()
-            elif node.parent is not None and node.parent.type == "variable_declarator":
-                var_name = node.parent.child_by_field_name("name")
-                if var_name is not None:
-                    fname = _node_text(var_name, source_bytes).strip()
-            if fname:
-                if fname.startswith("test_") or (grammar_key == "go" and fname.startswith("Test")):
-                    ast_test_symbol = True
-                if fname == "main" and grammar_key in {"go", "rust"}:
-                    ast_main_symbol = True
-        elif ntype in _TYPE_NODE_TYPES:
-            symbol_count += 1
-        elif ntype in _JSX_NODE_TYPES:
-            has_jsx = True
-
-        if (
-            ntype == "attribute_item"
-            and grammar_key == "rust"
-            and "#[test]" in _node_text(node, source_bytes)
-        ):
-            ast_test_symbol = True
-
-        stack.extend(node.children)
-
-    is_test = _is_test_path(rel_path) or ast_test_symbol
-    raw_imports = list(dict.fromkeys(imp for imp in raw_imports_all if imp))
     module_doc, ast_symbols, node_symbol_map, dec_routes = _extract_ast_metadata(
         root, source_bytes, grammar_key
     )
-    call_sites, route_handlers, http_calls = _extract_calls_and_seams(
-        root, source_bytes, grammar_key, node_symbol_map, dec_routes
-    )
-    endpoints = _extract_endpoints(text)
-    for rh in route_handlers:
-        label = f"{rh.method} {rh.path_pattern}"
-        if label not in endpoints and len(endpoints) < 24:
-            endpoints.append(label)
+    (
+        raw_imports,
+        call_sites,
+        route_handlers,
+        http_calls,
+        has_jsx,
+        ast_test_symbol,
+        ast_main_symbol,
+    ) = _walk_calls_imports_and_flags(root, source_bytes, grammar_key, node_symbol_map, dec_routes)
 
     has_py_main = 'if __name__ == "__main__"' in text or "if __name__ == '__main__'" in text
-    signals = {
-        "has_main": ast_main_symbol or has_py_main,
-        "is_test": is_test,
-        "route_hints": bool(_ROUTE_RE.search(code_surface)) or bool(route_handlers),
-        "db_hints": bool(_DB_RE.search(code_surface)),
-        "cli_hints": bool(_CLI_RE.search(code_surface)),
-        "ui_hints": has_jsx or rel_path.endswith((".tsx", ".jsx", ".vue", ".svelte")),
-    }
-
     return AstFileInfo(
         file_path=rel_path,
         language=language,
         sloc=sloc,
-        symbol_count=symbol_count,
         raw_imports=raw_imports,
-        signals=signals,
+        is_test=_is_test_path(rel_path) or ast_test_symbol,
+        has_main=ast_main_symbol or has_py_main,
+        route_hints=bool(_ROUTE_RE.search(code_surface)) or bool(route_handlers),
+        db_hints=bool(_DB_RE.search(code_surface)),
+        cli_hints=bool(_CLI_RE.search(code_surface)),
+        ui_hints=has_jsx or rel_path.endswith((".tsx", ".jsx", ".vue", ".svelte")),
         module_doc=module_doc,
         symbols=ast_symbols,
-        endpoints=endpoints,
+        endpoints=_collect_endpoints(route_handlers, text),
         call_sites=call_sites,
         route_handlers=route_handlers,
         http_calls=http_calls,

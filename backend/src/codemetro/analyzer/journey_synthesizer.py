@@ -6,7 +6,12 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from codemetro.analyzer.graph_builder import CodeGraph, EntrypointCandidate, primary_file_symbol
+from codemetro.analyzer.graph_builder import (
+    NON_EXEC_KINDS,
+    CodeGraph,
+    EntrypointCandidate,
+    primary_file_symbol,
+)
 from codemetro.analyzer.semantic import RepoDocsContext, match_doc_for_file
 from codemetro.analyzer.treesitter_core import AstFileInfo
 from codemetro.fs_utils import is_sensitive_file, truncate_text
@@ -43,18 +48,23 @@ _DATA_WORDS = (
 )
 
 
-def _human_symbol_title(file_path: str, sym_name: str, role: str) -> str:
+def _humanize_identifier(file_path: str, sym_name: str, *, capitalize_words: bool = False) -> str:
     p = Path(file_path)
     stem = p.parent.name if p.stem in {"__init__", "index", "mod"} and p.parent.name else p.stem
     short = sym_name.rsplit(".", 1)[-1]
-    if short == "__module__" or not short:
-        return stem.replace("_", " ").title()
+    if short in {"__init__", "index", "mod", "__module__", ""}:
+        short = stem
     clean = re.sub(r"^_+", "", short)
-    # Split snake_case / camelCase into readable phrase
-    words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", clean).replace("_", " ").strip()
-    if not words:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", clean).replace("_", " ").strip()
+    if not spaced:
         return stem
-    title = words[0].upper() + words[1:]
+    if capitalize_words:
+        return " ".join(w[0].upper() + w[1:] for w in spaced.split())
+    return spaced[0].upper() + spaced[1:]
+
+
+def _human_symbol_title(file_path: str, sym_name: str, role: str) -> str:
+    title = _humanize_identifier(file_path, sym_name)
     if role == "ui" and not title.endswith(("View", "Pane", "Map", "Bar", "Modal", "Drawer")):
         return f"{title} UI"
     return title
@@ -89,15 +99,12 @@ def _build_code_window(
     if win_end - win_start + 1 > max_lines:
         win_start = max(1, s_line - min(8, context_lines))
         win_end = min(total, win_start + max_lines - 1)
-    hl_end = min(e_line, win_end)
     excerpt = "\n".join(lines[win_start - 1 : win_end])
     return CodeWindow(
         file_path=file_path,
         language=language,
         start_line=win_start,
         end_line=win_end,
-        highlight_start=s_line,
-        highlight_end=hl_end,
         code=excerpt,
     )
 
@@ -115,13 +122,13 @@ def _infer_station_role(
     low_path = file_path.lower()
     low_sym = (sym.name if sym else "").lower()
 
-    if info.signals.get("ui_hints") or low_path.endswith((".tsx", ".jsx")):
+    if info.ui_hints:
         return "ui"
     if info.route_handlers or any(
         k in low_sym for k in ("handle_", "route", "endpoint", "do_get", "do_post")
     ):
         return "handler"
-    if info.signals.get("db_hints") or any(w in low_path or w in low_sym for w in _DATA_WORDS):
+    if info.db_hints or any(w in low_path or w in low_sym for w in _DATA_WORDS):
         return "output" if step_idx == total_steps - 1 else "data"
     if step_idx == 0:
         return "entry"
@@ -344,7 +351,7 @@ def _trace_chain(
 ) -> list[tuple[str, SymbolNode | None, CallEdge | None]]:
     """Trace an Express path (up to 8 stops) starting at `start`."""
     start_sym = graph.symbols_by_id.get(start.symbol_id) if start.symbol_id else None
-    if start_sym is None or start_sym.kind in {"interface", "type", "enum", "const"}:
+    if start_sym is None or start_sym.kind in NON_EXEC_KINDS:
         start_sym = primary_file_symbol(graph.symbols_by_file.get(start.file_path, []))
 
     chain: list[tuple[str, SymbolNode | None, CallEdge | None]] = [
@@ -366,7 +373,7 @@ def _trace_chain(
             if edge.target_file in visited_files:
                 continue
             tgt_info = ast_files.get(edge.target_file)
-            if tgt_info is None or tgt_info.signals.get("is_test"):
+            if tgt_info is None or tgt_info.is_test:
                 continue
 
             score = 0.0
@@ -401,7 +408,7 @@ def _trace_chain(
             )
             if tgt_info.language in {"config", "markdown", "css"} or not has_executable:
                 score -= 28.0
-            elif tgt_sym is not None and tgt_sym.kind in {"interface", "type", "enum", "const"}:
+            elif tgt_sym is not None and tgt_sym.kind in NON_EXEC_KINDS:
                 score -= 18.0
 
             if score > best_score:
@@ -412,7 +419,7 @@ def _trace_chain(
             break
 
         next_sym = graph.symbols_by_id.get(best_edge.target_symbol)
-        if next_sym is None or next_sym.kind in {"interface", "type", "enum", "const"}:
+        if next_sym is None or next_sym.kind in NON_EXEC_KINDS:
             next_sym = primary_file_symbol(graph.symbols_by_file.get(best_edge.target_file, []))
 
         chain.append((best_edge.target_file, next_sym, best_edge))
@@ -450,13 +457,8 @@ def _synthesize_line_name(
         name = f"{stem.title()} → {last_stem.title()} Pipeline"
         trigger = start.trigger
     else:
-        p = Path(start.file_path)
-        short = start.symbol_name.rsplit(".", 1)[-1]
-        if short in {"__init__", "index", "mod", "__module__"} and p.parent.name:
-            short = p.parent.name
-        spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", short).replace("_", " ").strip()
-        pretty = " ".join(w[0].upper() + w[1:] for w in spaced.split() if w)
-        name = f"{pretty} Journey"
+        label = _humanize_identifier(start.file_path, start.symbol_name, capitalize_words=True)
+        name = f"{label} Journey"
         trigger = start.trigger
 
     stop_names = [Path(fp).name for fp, _, _ in chain]
@@ -480,7 +482,7 @@ def synthesize_journeys(
     docs_ctx: RepoDocsContext,
 ) -> list[TransitLine]:
     """Synthesize 4-6 distinct Express Transit Lines (4-8 stops each when available)."""
-    non_test_count = sum(1 for info in ast_files.values() if not info.signals.get("is_test"))
+    non_test_count = sum(1 for info in ast_files.values() if not info.is_test)
     min_stops = _MIN_STOPS_RICH_REPO if non_test_count >= 12 else 2
 
     out_by_sym: dict[str, list[CallEdge]] = defaultdict(list)
@@ -497,7 +499,7 @@ def synthesize_journeys(
     # Append fallback production files as candidate starts if entrypoints are sparse
     seen_cand_files = {c.file_path for c in candidates}
     for rel, info in sorted(ast_files.items()):
-        if info.signals.get("is_test") or rel in seen_cand_files:
+        if info.is_test or rel in seen_cand_files:
             continue
         if info.language in {"config", "markdown", "css"}:
             continue

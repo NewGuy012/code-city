@@ -208,29 +208,32 @@ _COMMON_MODULE_WORDS = frozenset(
 )
 
 
-def _summarize_doc_for_keyword(doc_text: str, keyword: str) -> str | None:
-    # Prefer code-styled (`keyword` or keyword/) mentions to avoid generic prose false positives.
-    escaped = re.escape(keyword)
-    for pat_str in (
-        rf"([^\n]*`{escaped}/?`[^\n]*?(?:\.(?=\s|$)|(?=\n|$)))",
-        rf"([^\n]*\b{escaped}/[^\n]*?(?:\.(?=\s|$)|(?=\n|$)))",
-    ):
-        match = re.compile(pat_str, re.I).search(doc_text)
-        if match:
-            cleaned = _clean_markdown_line(match.group(1).strip().strip("|"))
-            return cleaned[:160] if cleaned else None
-
-    if keyword.lower() in _COMMON_MODULE_WORDS:
-        return None
-    pattern = re.compile(
-        rf"([^\n]*\b{escaped}\b[^\n]*?(?:\.(?=\s|$)|(?=\n|$)))",
-        re.I,
+def _match_doc_sentence(
+    doc_text: str,
+    pattern_body: str,
+    *,
+    min_len: int = 1,
+    max_len: int = 160,
+) -> str | None:
+    match = re.compile(rf"([^\n]*{pattern_body}[^\n]*?(?:\.(?=\s|$)|(?=\n|$)))", re.I).search(
+        doc_text
     )
-    match = pattern.search(doc_text)
     if not match:
         return None
     cleaned = _clean_markdown_line(match.group(1).strip().strip("|"))
-    return cleaned[:160] if cleaned else None
+    return cleaned[:max_len] if len(cleaned) >= min_len else None
+
+
+def _summarize_doc_for_keyword(doc_text: str, keyword: str) -> str | None:
+    # Prefer code-styled (`keyword` or keyword/) mentions to avoid generic prose false positives.
+    escaped = re.escape(keyword)
+    for body in (rf"`{escaped}/?`", rf"\b{escaped}/"):
+        hit = _match_doc_sentence(doc_text, body)
+        if hit:
+            return hit
+    if keyword.lower() in _COMMON_MODULE_WORDS:
+        return None
+    return _match_doc_sentence(doc_text, rf"\b{escaped}\b")
 
 
 def match_doc_for_file(docs_ctx: RepoDocsContext, file_path: str) -> str | None:
@@ -239,22 +242,13 @@ def match_doc_for_file(docs_ctx: RepoDocsContext, file_path: str) -> str | None:
     if not combined.strip():
         return None
 
-    # 1. Exact relative path or filename mention
     fname = Path(file_path).name
     for cand in (file_path, fname):
-        if len(cand) < 5:
-            continue
-        pat = re.compile(
-            rf"([^\n]*`?{re.escape(cand)}`?[^\n]*?(?:\.(?=\s|$)|(?=\n|$)))",
-            re.I,
-        )
-        m = pat.search(combined)
-        if m:
-            cleaned = _clean_markdown_line(m.group(1).strip().strip("|"))
-            if len(cleaned) >= 12:
-                return cleaned[:180]
+        if len(cand) >= 5:
+            hit = _match_doc_sentence(combined, rf"`?{re.escape(cand)}`?", min_len=12, max_len=180)
+            if hit:
+                return hit
 
-    # 2. Meaningful stem mention (skip overly generic filenames like utils/index/main)
     stem = Path(file_path).stem
     if len(stem) >= 4 and stem.lower() not in _GENERIC_STEMS:
         return _summarize_doc_for_keyword(combined, stem)

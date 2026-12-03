@@ -158,7 +158,7 @@ def probe_llamacpp(*, force: bool = False) -> tuple[bool, str | None]:
                 return cached[1], cached[2]
 
     override_model = _str_env("CODEMETRO_LLAMACPP_MODEL") or None
-    health_status, health_data = _http_json(f"{base_url}/health", timeout=0.8)
+    health_status, health_data = _http_json(f"{base_url}/health", timeout=0.4)
     ready = health_status == 200 and (
         not isinstance(health_data, dict)
         or health_data.get("status", "ok") in {"ok", "ready", "healthy"}
@@ -166,7 +166,7 @@ def probe_llamacpp(*, force: bool = False) -> tuple[bool, str | None]:
 
     discovered_model = override_model
     if ready or health_status == 404:
-        models_status, models_data = _http_json(f"{base_url}/v1/models", timeout=0.8)
+        models_status, models_data = _http_json(f"{base_url}/v1/models", timeout=0.4)
         if models_status == 200 and isinstance(models_data, dict):
             ready = True
             if not discovered_model:
@@ -345,6 +345,27 @@ def _invoke_provider(
     )
 
 
+_LINE_FIELD_SPECS = (("name", 64, 4), ("summary", 220, 12), ("trigger", 80, 3))
+_STOP_FIELD_SPECS = (
+    ("title", 64, 3),
+    ("input_summary", 96, 3),
+    ("transform_summary", 120, 8),
+    ("output_summary", 110, 4),
+    ("narrative", 340, 16),
+)
+
+
+def _apply_text_fields(
+    target: Any,
+    source: dict[str, Any],
+    specs: tuple[tuple[str, int, int], ...],
+) -> None:
+    for attr, max_len, min_len in specs:
+        val = truncate_text(source.get(attr), max_len)
+        if len(val) >= min_len:
+            setattr(target, attr, val)
+
+
 def _apply_journey_payload(
     overview: str,
     lines: list[TransitLine],
@@ -359,15 +380,7 @@ def _apply_journey_payload(
         upd = line_updates.get(line.id)
         if not isinstance(upd, dict):
             continue
-        lname = truncate_text(upd.get("name"), 64)
-        lsum = truncate_text(upd.get("summary"), 220)
-        ltrig = truncate_text(upd.get("trigger"), 80)
-        if len(lname) >= 4:
-            line.name = lname
-        if len(lsum) >= 12:
-            line.summary = lsum
-        if len(ltrig) >= 3:
-            line.trigger = ltrig
+        _apply_text_fields(line, upd, _LINE_FIELD_SPECS)
 
         raw_stops = upd.get("stops")
         stop_updates = raw_stops if isinstance(raw_stops, dict) else {}
@@ -385,23 +398,7 @@ def _apply_journey_payload(
                 and str(echoed_sym) != stop.symbol_id
             ):
                 continue
-
-            st_title = truncate_text(supd.get("title"), 64)
-            st_in = truncate_text(supd.get("input_summary"), 96)
-            st_does = truncate_text(supd.get("transform_summary"), 120)
-            st_out = truncate_text(supd.get("output_summary"), 110)
-            st_narr = truncate_text(supd.get("narrative"), 340)
-
-            if len(st_title) >= 3:
-                stop.title = st_title
-            if len(st_in) >= 3:
-                stop.input_summary = st_in
-            if len(st_does) >= 8:
-                stop.transform_summary = st_does
-            if len(st_out) >= 4:
-                stop.output_summary = st_out
-            if len(st_narr) >= 16:
-                stop.narrative = st_narr
+            _apply_text_fields(stop, supd, _STOP_FIELD_SPECS)
 
     return new_overview if len(new_overview) >= 24 else overview
 
@@ -456,6 +453,20 @@ def enrich_journeys_with_llm(
             hit = cache.get(ck)
             if hit is not None:
                 return _apply_journey_payload(overview, lines, hit[2]), hit[0], hit[1]
+
+    def _fallback_cache() -> tuple[str, str, str | None] | None:
+        if cache is None:
+            return None
+        pref = ("llamacpp", "openai_compat", "gemini") if allow_cloud else ("llamacpp",)
+        any_hit = cache.get_any_for_content(
+            "journeys", content_hash, context_hash, preferred_providers=pref
+        )
+        if any_hit is None:
+            return None
+        return _apply_journey_payload(overview, lines, any_hit[2]), any_hit[0], any_hit[1]
+
+    if not providers:
+        return _fallback_cache() or (overview, "ast", None)
 
     system_prompt = (
         "You write crisp codebase onboarding walkthroughs for engineers using CodeMetro. "
@@ -540,11 +551,4 @@ def enrich_journeys_with_llm(
             )
         return _apply_journey_payload(overview, lines, llm_json), spec.name, spec.model
 
-    if cache is not None:
-        pref = ("llamacpp", "openai_compat", "gemini") if allow_cloud else ("llamacpp",)
-        any_hit = cache.get_any_for_content(
-            "journeys", content_hash, context_hash, preferred_providers=pref
-        )
-        if any_hit is not None:
-            return _apply_journey_payload(overview, lines, any_hit[2]), any_hit[0], any_hit[1]
-    return overview, "ast", None
+    return _fallback_cache() or (overview, "ast", None)

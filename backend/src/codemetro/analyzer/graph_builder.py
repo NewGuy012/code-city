@@ -19,6 +19,7 @@ from codemetro.models import CallEdge, SymbolNode
 
 _TS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _MOD_LINE_RE = re.compile(r"^module\s+(\S+)")
+NON_EXEC_KINDS = frozenset({"interface", "type", "enum", "const"})
 
 _IGNORE_CALLEES = frozenset(
     {
@@ -180,7 +181,6 @@ class CodeGraph:
     symbols_by_id: dict[str, SymbolNode]
     symbols_by_file: dict[str, list[SymbolNode]]
     imports_by_file: dict[str, list[str]]
-    imported_by_file: dict[str, list[str]]
     edges: list[CallEdge]
     entrypoints: list[EntrypointCandidate]
 
@@ -406,18 +406,11 @@ def _classify_repo_kind(
     ast_files: dict[str, AstFileInfo],
     route_handlers: list[tuple[str, AstRouteHandler]],
 ) -> str:
-    non_test = [info for info in ast_files.values() if not info.signals.get("is_test")]
-    has_ui = any(
-        info.signals.get("ui_hints")
-        or info.language in {"typescript", "javascript"}
-        and info.file_path.endswith((".tsx", ".jsx"))
-        for info in non_test
-    )
-    has_routes = bool(route_handlers) or any(info.signals.get("route_hints") for info in non_test)
+    non_test = [info for info in ast_files.values() if not info.is_test]
+    has_ui = any(info.ui_hints for info in non_test)
+    has_routes = bool(route_handlers) or any(info.route_hints for info in non_test)
     has_backend_lang = any(info.language in {"python", "go", "rust"} for info in non_test)
-    has_cli = any(
-        info.signals.get("cli_hints") or info.signals.get("has_main") for info in non_test
-    )
+    has_cli = any(info.cli_hints or info.has_main for info in non_test)
 
     if has_ui and (has_routes or has_backend_lang):
         return "fullstack"
@@ -444,7 +437,7 @@ def _detect_nextjs_routes(ast_files: dict[str, AstFileInfo]) -> list[tuple[str, 
     """Detect Next.js App Router `app/**/route.{ts,js}` HTTP method exports."""
     found: list[tuple[str, AstRouteHandler]] = []
     for rel, info in ast_files.items():
-        if info.signals.get("is_test"):
+        if info.is_test:
             continue
         p = Path(rel)
         if p.stem != "route" or "api" not in p.parts:
@@ -497,7 +490,7 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
             by_file_and_name[(rel, s.name)] = node
             short = s.name.rsplit(".", 1)[-1]
             by_file_short_name[(rel, short)].append(node)
-            if s.exported and not info.signals.get("is_test"):
+            if s.exported and not info.is_test:
                 exported_by_name[short].append(node)
         symbols_by_file[rel] = file_syms
 
@@ -579,7 +572,7 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
         return None
 
     for rel, info in sorted(ast_files.items()):
-        is_test_file = bool(info.signals.get("is_test"))
+        is_test_file = info.is_test
         for cs in info.call_sites:
             qual_low = cs.qualifier.rsplit(".", 1)[-1].rsplit("::", 1)[-1].lower()
             if cs.callee_name in _IGNORE_CALLEES and (
@@ -591,7 +584,7 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
             tgt = _resolve_target_symbol(rel, cs.callee_name, cs.qualifier)
             if tgt is None:
                 continue
-            if not is_test_file and ast_files[tgt.file_path].signals.get("is_test"):
+            if not is_test_file and ast_files[tgt.file_path].is_test:
                 continue
             src_sym = by_file_and_name.get((rel, cs.caller_symbol))
             src_sym_id = src_sym.id if src_sym is not None else f"{rel}::{cs.caller_symbol}"
@@ -616,7 +609,7 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
     calls_by_file: dict[str, list[AstHttpCall]] = {}
 
     for rel, info in sorted(ast_files.items()):
-        if info.signals.get("is_test"):
+        if info.is_test:
             continue
         if info.route_handlers:
             handlers_by_file[rel] = list(info.route_handlers)
@@ -665,15 +658,13 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
     # 5. Test links (import + filename-stem fallback)
     prod_by_stem: dict[str, list[str]] = defaultdict(list)
     for rel, info in sorted(ast_files.items()):
-        if not info.signals.get("is_test"):
+        if not info.is_test:
             prod_by_stem[Path(rel).stem.lower()].append(rel)
 
     for rel, info in sorted(ast_files.items()):
-        if not info.signals.get("is_test"):
+        if not info.is_test:
             continue
-        linked_targets = [
-            dst for dst in imports_by_file.get(rel, ()) if not ast_files[dst].signals.get("is_test")
-        ]
+        linked_targets = [dst for dst in imports_by_file.get(rel, ()) if not ast_files[dst].is_test]
         if not linked_targets:
             stem = _stem_match_name(rel)
             linked_targets = prod_by_stem.get(stem, [])[:2]
@@ -698,7 +689,7 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
 
     # 6. File-level import edges when not already connected by call / http_seam
     for src, dst in sorted(raw_import_edges):
-        if ast_files[src].signals.get("is_test") or ast_files[dst].signals.get("is_test"):
+        if ast_files[src].is_test or ast_files[dst].is_test:
             continue
         if (src, dst) in connected_file_pairs:
             continue
@@ -735,7 +726,6 @@ def build_code_graph(repo_root: Path, ast_files: dict[str, AstFileInfo]) -> Code
         symbols_by_id=symbols_by_id,
         symbols_by_file=symbols_by_file,
         imports_by_file=dict(imports_by_file),
-        imported_by_file=dict(imported_by_file),
         edges=edges,
         entrypoints=entrypoints,
     )
@@ -806,72 +796,59 @@ def _rank_entrypoints(
                 )
             )
 
-    # B) UI roots & components calling APIs/services
+    # B/C/D) UI roots, CLI/main entrypoints, and exported symbols in one pass
     for rel, info in sorted(ast_files.items()):
-        if info.signals.get("is_test"):
+        if info.is_test:
             continue
-        is_ui = bool(info.signals.get("ui_hints")) or rel.endswith((".tsx", ".jsx"))
-        if not is_ui:
-            continue
-        stem = Path(rel).stem
+        file_syms = symbols_by_file.get(rel) or []
         fan_out = out_degree_file.get(rel, 0) + len(imports_by_file.get(rel, ()))
-        if stem.lower() in {"app", "main", "index", "layout", "page"} or fan_out >= 2:
-            file_syms = symbols_by_file.get(rel) or []
+        stem = Path(rel).stem
+
+        if info.ui_hints and (
+            stem.lower() in {"app", "main", "index", "layout", "page"} or fan_out >= 2
+        ):
             primary = next(
                 (s for s in file_syms if s.kind in {"component", "fn"} and s.exported),
                 next((s for s in file_syms if s.kind in {"component", "fn", "method"}), None),
             )
-            if primary is None:
-                continue
-            score = 88.0 if stem.lower() in {"app", "page", "layout"} else 72.0
-            score += min(18.0, fan_out * 3.0)
-            if primary.id in http_seam_sources:
-                score += 10.0
-            _add(
-                EntrypointCandidate(
-                    file_path=rel,
-                    symbol_id=primary.id,
-                    symbol_name=primary.name,
-                    role="ui",
-                    score=score,
-                    trigger=f"User opens {stem}",
+            if primary is not None:
+                score = 88.0 if stem.lower() in {"app", "page", "layout"} else 72.0
+                score += min(18.0, fan_out * 3.0)
+                if primary.id in http_seam_sources:
+                    score += 10.0
+                _add(
+                    EntrypointCandidate(
+                        file_path=rel,
+                        symbol_id=primary.id,
+                        symbol_name=primary.name,
+                        role="ui",
+                        score=score,
+                        trigger=f"User opens {stem}",
+                    )
                 )
-            )
 
-    # C) CLI dispatchers & main() entrypoints
-    for rel, info in sorted(ast_files.items()):
-        if info.signals.get("is_test"):
-            continue
-        if info.signals.get("cli_hints") or info.signals.get("has_main"):
-            file_syms = symbols_by_file.get(rel) or []
+        if (info.cli_hints or info.has_main) and file_syms:
             main_sym = next(
                 (s for s in file_syms if s.name in {"main", "cli", "run", "boot"}),
-                file_syms[0] if file_syms else None,
+                file_syms[0],
             )
-            if main_sym is None:
-                continue
-            score = 90.0 + min(15.0, out_degree_file.get(rel, 0) * 3.0)
             _add(
                 EntrypointCandidate(
                     file_path=rel,
                     symbol_id=main_sym.id,
                     symbol_name=main_sym.name,
                     role="entry",
-                    score=score,
-                    trigger=f"CLI `{Path(rel).stem}`",
+                    score=90.0 + min(15.0, out_degree_file.get(rel, 0) * 3.0),
+                    trigger=f"CLI `{stem}`",
                 )
             )
 
-    # D) Public exported symbols / library roots / high-reach orchestrators
-    for rel, info in sorted(ast_files.items()):
-        if info.signals.get("is_test") or info.language in {"config", "markdown", "css"}:
+        if info.language in {"config", "markdown", "css"}:
             continue
-        p = Path(rel)
-        is_pkg_root = p.name in {"__init__.py", "index.ts", "index.tsx", "lib.rs", "mod.rs"}
+        is_pkg_root = Path(rel).name in {"__init__.py", "index.ts", "index.tsx", "lib.rs", "mod.rs"}
         fan_in = len(imported_by_file.get(rel, ()))
-        fan_out = out_degree_file.get(rel, 0) + len(imports_by_file.get(rel, ()))
-        for sym in symbols_by_file.get(rel, ()):
-            if not sym.exported or sym.kind in {"interface", "type", "enum", "const"}:
+        for sym in file_syms:
+            if not sym.exported or sym.kind in NON_EXEC_KINDS:
                 continue
             sym_out = out_degree_sym.get(sym.id, 0)
             if sym_out == 0 and fan_out == 0:

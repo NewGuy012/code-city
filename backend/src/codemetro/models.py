@@ -131,14 +131,12 @@ class CallEdge(_DictModel):
 
 @dataclass(slots=True)
 class CodeWindow(_DictModel):
-    """Focused, non-sensitive code excerpt with spotlighted symbol line range."""
+    """Focused, non-sensitive code excerpt."""
 
     file_path: str
     language: str = "other"
     start_line: int = 1
     end_line: int = 1
-    highlight_start: int = 1
-    highlight_end: int = 1
     code: str = ""
 
 
@@ -200,12 +198,10 @@ class FileEntry(_DictModel):
     file_path: str
     language: str = "other"
     sloc: int = 0
-    symbol_count: int = 0
     is_test: bool = False
     summary: str = ""
     line_ids: list[str] = field(default_factory=list)
     imports: list[str] = field(default_factory=list)
-    imported_by: list[str] = field(default_factory=list)
     git_signals: GitSignals = field(default_factory=GitSignals)
     symbols: list[SymbolNode] = field(default_factory=list)
 
@@ -219,7 +215,6 @@ class RepoSummary(_DictModel):
     name: str = ""
     source: str = ""
     commit_sha: str = "HEAD"
-    committed_at: str = ""
     analyzed_at: str = ""
     repo_kind: str = "library"
     overview: str = ""

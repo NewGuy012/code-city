@@ -73,8 +73,7 @@ def test_polyglot_pipeline_builds_transit_lines_call_graph_and_git_signals(
             assert stop.input_summary and stop.transform_summary and stop.output_summary
             if stop.snippet is not None:
                 assert ".env" not in stop.snippet.file_path
-                assert stop.snippet.highlight_start >= stop.snippet.start_line
-                assert stop.snippet.highlight_end <= stop.snippet.end_line
+                assert stop.snippet.start_line <= stop.start_line <= stop.snippet.end_line
 
     # Verify linked test appears as a local stop on core/engine.py
     engine_stops = [
@@ -188,11 +187,14 @@ def test_library_entrypoints_and_security_guards(tmp_path: Path) -> None:
     scanned = scan_worktree_ast(wt)
     assert list(scanned.keys()) == ["ok.py"]
 
-    # Remote SSRF / non-public URL checks
+    # Remote SSRF / non-public URL / credential / SSH-flag checks
     for url in (
         "http://127.0.0.1:8787/repo.git",
         "https://localhost/a/b.git",
         "http://169.254.169.254/x",
+        "https://token@github.com/a/b.git",
+        "https://user:pass@github.com/a/b.git",
+        "ssh://-oProxyCommand=id@github.com/a/b.git",
         "git@localhost:a/b.git",
         "git@127.0.0.1:a/b.git",
         "https://nonexistent.invalid/repo.git",
@@ -226,6 +228,6 @@ def test_library_entrypoints_and_security_guards(tmp_path: Path) -> None:
     assert "(limit: int = 10) -> list[str]" in py_info.symbols[0].signature
 
     # Empty non-git dir gracefully returns default HEAD signals
-    sha, _, sigs = parse_head_git_signals(wt)
+    sha, sigs = parse_head_git_signals(wt)
     assert sha == "HEAD"
     assert sigs == {}

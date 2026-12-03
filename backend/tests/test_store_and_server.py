@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 import urllib.error
@@ -271,8 +272,6 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
             language="python",
             start_line=1,
             end_line=3,
-            highlight_start=1,
-            highlight_end=3,
             code="def list_items(): return []",
         ),
     )
@@ -408,35 +407,40 @@ def test_llm_synthesizer_priority_cache_and_anchor_validation(
 
 
 def test_compute_git_diff_defaults_to_main_or_master_and_filters_sensitive(tmp_path: Path) -> None:
-    repo_dir = create_polyglot_fixture_repo(tmp_path / "poly-diff")
+    repo_dir = tmp_path / "mini-diff"
+    repo_dir.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
+    (repo_dir / "app.py").write_text("x = 1\n")
+    (repo_dir / "util.py").write_text("y = 1\n")
+    git_commit(repo_dir, ["add", "."])
+    git_commit(repo_dir, ["commit", "-m", "init"])
+
     initial = compute_git_diff(repo_dir)
     assert initial["available"] is True
     assert initial["base"] in {"main", "master"}
     default_branch = initial["base"]
     assert "working" in initial["suggested_bases"]
-    assert "HEAD~1" in initial["suggested_bases"]
     assert initial["changed_files"] == []
 
-    # Feature branch commits + uncommitted + untracked + sensitive files
+    # Feature branch commit + uncommitted + untracked + sensitive files
     git_commit(repo_dir, ["checkout", "-b", "feat/diff-overlay"])
-    (repo_dir / "core" / "engine.py").write_text(
-        "from db.store import save_row\n\ndef run_job():\n    return save_row(2)\n"
-    )
-    git_commit(repo_dir, ["add", "core/engine.py"])
-    git_commit(repo_dir, ["commit", "-m", "feat: update engine on branch"])
+    (repo_dir / "util.py").write_text("y = 2\n")
+    git_commit(repo_dir, ["add", "util.py"])
+    git_commit(repo_dir, ["commit", "-m", "feat: update util"])
 
-    (repo_dir / "api" / "routes.py").write_text("# dirty tracked\n")
+    (repo_dir / "app.py").write_text("x = 2\n")
     (repo_dir / "new_helper.py").write_text("VALUE = 1\n")
     (repo_dir / ".env.local").write_text("API_KEY=secret\n")
 
     branch_diff = compute_git_diff(repo_dir)
     assert branch_diff["base"] == default_branch
     assert branch_diff["branch"] == "feat/diff-overlay"
-    assert branch_diff["changed_files"] == ["api/routes.py", "core/engine.py", "new_helper.py"]
+    assert branch_diff["changed_files"] == ["app.py", "new_helper.py", "util.py"]
     assert ".env.local" not in branch_diff["changed_files"]
 
     working_diff = compute_git_diff(repo_dir, base_ref="working")
-    assert working_diff["changed_files"] == ["api/routes.py", "new_helper.py"]
+    assert working_diff["changed_files"] == ["app.py", "new_helper.py"]
+    assert "HEAD~1" in working_diff["suggested_bases"]
 
     for bad_ref in ("--exec=touch", "main..HEAD", "HEAD@{0}", "nonexistent-branch"):
         with pytest.raises(ValueError):

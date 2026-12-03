@@ -1,4 +1,4 @@
-"""Single-pass HEAD Git signals: rolling 90-day churn, bus factor, and co-change partners."""
+"""Git repository resolution, 90-day commit/co-change signals, and safe diff inspection."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ import hashlib
 import ipaddress
 import os
 import re
+import shutil
 import socket
 import subprocess
+import tempfile
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -43,15 +45,33 @@ _SAFE_GIT_FLAGS = (
     "core.sshCommand=ssh -F /dev/null -o BatchMode=yes",
 )
 _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+_SAFE_USER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SAFE_GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^@-]{0,119}$")
-_DEFAULT_BASE_REFS = ("main", "master", "origin/main", "origin/master")
+_DEFAULT_BASE_REFS = (
+    ("main", "refs/heads/main"),
+    ("master", "refs/heads/master"),
+    ("origin/main", "refs/remotes/origin/main"),
+    ("origin/master", "refs/remotes/origin/master"),
+)
 
 
 def _validate_remote_url(url: str) -> None:
     if url.startswith(("http://", "https://", "ssh://")):
-        raw_host = urlparse(url).hostname or ""
+        parsed = urlparse(url)
+        if parsed.scheme in {"http", "https"} and (parsed.username or parsed.password):
+            raise ValueError(f"Embedded credentials are not allowed in remote URL: {url}")
+        if parsed.scheme == "ssh":
+            if parsed.password:
+                raise ValueError(f"Embedded password is not allowed in remote URL: {url}")
+            if parsed.username and (
+                parsed.username.startswith("-") or not _SAFE_USER_RE.fullmatch(parsed.username)
+            ):
+                raise ValueError(f"Invalid SSH username in remote URL: {url}")
+        raw_host = parsed.hostname or ""
     elif url.startswith("git@"):
-        after_at = url.split("@", 1)[1]
+        user, after_at = url.split("@", 1)
+        if not _SAFE_USER_RE.fullmatch(user) or user.startswith("-"):
+            raise ValueError(f"Invalid SSH username in remote URL: {url}")
         raw_host = after_at.split(":", 1)[0].split("/", 1)[0].strip("[]")
     else:
         return
@@ -153,20 +173,25 @@ def resolve_git_repo(source: str, clones_dir: Path) -> Path:
             if fetch.returncode == 0:
                 run_git(dest, ["reset", "--hard", "FETCH_HEAD"], check=False)
             return dest
-        run_git(
-            None,
-            [
-                "clone",
-                "--quiet",
-                "--depth",
-                "120",
-                "--no-recurse-submodules",
-                "--",
-                cleaned,
-                str(dest),
-            ],
-            timeout=120,
-        )
+        if dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)
+        with tempfile.TemporaryDirectory(prefix=".clone_", dir=clones_root) as td:
+            stage = Path(td) / "repo"
+            run_git(
+                None,
+                [
+                    "clone",
+                    "--quiet",
+                    "--depth",
+                    "120",
+                    "--no-recurse-submodules",
+                    "--",
+                    cleaned,
+                    str(stage),
+                ],
+                timeout=120,
+            )
+            shutil.move(str(stage), str(dest))
         return dest
 
     raise FileNotFoundError(f"Git repository source not found: {source}")
@@ -175,8 +200,8 @@ def resolve_git_repo(source: str, clones_dir: Path) -> Path:
 def parse_head_git_signals(
     repo_path: Path,
     active_files: set[str] | None = None,
-) -> tuple[str, str, dict[str, GitSignals]]:
-    """Compute `(commit_sha, committed_at_iso, file -> GitSignals)` in one `git log` pass."""
+) -> tuple[str, dict[str, GitSignals]]:
+    """Compute `(commit_sha, file -> GitSignals)` in one `git log` pass."""
     log_proc = run_git(
         repo_path,
         [
@@ -189,7 +214,7 @@ def parse_head_git_signals(
         check=False,
     )
     if log_proc.returncode != 0 or not log_proc.stdout.strip():
-        return "HEAD", datetime.now(UTC).isoformat(), {}
+        return "HEAD", {}
 
     file_commits: dict[str, set[str]] = defaultdict(set)
     file_lines: dict[str, int] = defaultdict(int)
@@ -198,7 +223,6 @@ def parse_head_git_signals(
     commit_files: dict[str, set[str]] = defaultdict(set)
 
     head_sha = "HEAD"
-    head_iso = ""
     head_dt: datetime | None = None
     cutoff_dt: datetime | None = None
     cur_sha = ""
@@ -218,10 +242,8 @@ def parse_head_git_signals(
                 cur_dt = datetime.fromisoformat(ts_str).astimezone(UTC).replace(tzinfo=None)
             except ValueError:
                 cur_dt = head_dt or datetime.now(UTC).replace(tzinfo=None)
-                ts_str = ts_str.strip() or datetime.now(UTC).isoformat()
             if head_dt is None:
                 head_sha = cur_sha.strip() or "HEAD"
-                head_iso = ts_str.strip() or datetime.now(UTC).isoformat()
                 head_dt = cur_dt
                 cutoff_dt = head_dt - timedelta(days=ROLLING_WINDOW_DAYS)
             cur_in_window = cutoff_dt is not None and cur_dt >= cutoff_dt
@@ -291,7 +313,7 @@ def parse_head_git_signals(
             cochange_files=cochange_list,
         )
 
-    return head_sha, head_iso or datetime.now(UTC).isoformat(), signals
+    return head_sha, signals
 
 
 def _validate_git_ref(ref: str) -> str:
@@ -319,6 +341,13 @@ def _resolve_commit_ref(repo_path: Path, ref: str) -> str | None:
     return sha or None
 
 
+def _git_nul_paths(repo_path: Path, args: list[str]) -> list[str]:
+    proc = run_git(repo_path, args, check=False)
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+    return [p for p in proc.stdout.split("\x00") if p]
+
+
 def compute_git_diff(
     repo_path: Path,
     *,
@@ -342,18 +371,32 @@ def compute_git_diff(
     branch_proc = run_git(repo_path, ["rev-parse", "--abbrev-ref", "HEAD"], check=False)
     branch_name = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
 
+    ref_shas: dict[str, str] = {}
+    ref_proc = run_git(
+        repo_path,
+        [
+            "for-each-ref",
+            "--format=%(refname)\t%(objectname)",
+            *(full for _, full in _DEFAULT_BASE_REFS),
+        ],
+        check=False,
+    )
+    if ref_proc.returncode == 0:
+        for line in ref_proc.stdout.splitlines():
+            full_ref, _, sha = line.partition("\t")
+            if full_ref and sha:
+                ref_shas[full_ref.strip()] = sha.strip()
+
     suggested: list[str] = []
     seen_base_shas: set[str] = set()
     primary_default: str | None = None
-    for cand in _DEFAULT_BASE_REFS:
-        cand_sha = _resolve_commit_ref(repo_path, cand)
+    for cand, full_ref in _DEFAULT_BASE_REFS:
+        cand_sha = ref_shas.get(full_ref)
         if cand_sha is None:
             continue
         if primary_default is None:
             primary_default = cand
-            suggested.append(cand)
-            seen_base_shas.add(cand_sha)
-        elif cand_sha not in seen_base_shas:
+        if cand_sha not in seen_base_shas:
             suggested.append(cand)
             seen_base_shas.add(cand_sha)
 
@@ -367,17 +410,8 @@ def compute_git_diff(
         requested = primary_default or "working"
 
     resolved_base = "HEAD"
-    diff_paths: set[str] = set()
-
     if requested == "working":
-        if head_sha:
-            diff_proc = run_git(
-                repo_path,
-                ["diff", "--name-only", "-z", "HEAD", "--"],
-                check=False,
-            )
-            if diff_proc.returncode == 0 and diff_proc.stdout:
-                diff_paths.update(p for p in diff_proc.stdout.split("\x00") if p)
+        diff_target = "HEAD" if head_sha else None
     else:
         safe_ref = _validate_git_ref(requested)
         target_sha = _resolve_commit_ref(repo_path, safe_ref)
@@ -388,23 +422,17 @@ def compute_git_diff(
             mb_proc = run_git(repo_path, ["merge-base", target_sha, "HEAD"], check=False)
             if mb_proc.returncode == 0 and mb_proc.stdout.strip():
                 resolved_base = mb_proc.stdout.strip()
-        diff_proc = run_git(
-            repo_path,
-            ["diff", "--name-only", "-z", resolved_base, "--"],
-            check=False,
-        )
-        if diff_proc.returncode == 0 and diff_proc.stdout:
-            diff_paths.update(p for p in diff_proc.stdout.split("\x00") if p)
+        diff_target = resolved_base
         if safe_ref not in suggested:
             suggested.insert(0, safe_ref)
 
-    untracked_proc = run_git(
-        repo_path,
-        ["ls-files", "--others", "--exclude-standard", "-z"],
-        check=False,
+    diff_paths = set(
+        _git_nul_paths(repo_path, ["ls-files", "--others", "--exclude-standard", "-z"])
     )
-    if untracked_proc.returncode == 0 and untracked_proc.stdout:
-        diff_paths.update(p for p in untracked_proc.stdout.split("\x00") if p)
+    if diff_target:
+        diff_paths.update(
+            _git_nul_paths(repo_path, ["diff", "--name-only", "-z", diff_target, "--"])
+        )
 
     safe_files = sorted(
         fp

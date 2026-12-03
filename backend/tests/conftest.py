@@ -36,27 +36,10 @@ def create_polyglot_fixture_repo(repo_dir: Path) -> Path:
     repo_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", str(repo_dir)], env=os.environ.copy(), check=True)
 
-    (repo_dir / "pyproject.toml").write_text(
-        '[project]\nname = "poly-city"\nversion = "0.1.0"\n'
-        'dependencies = ["fastapi>=0.115.0", "sqlalchemy>=2.0.0"]\n'
-    )
-    (repo_dir / "package.json").write_text(
-        '{"name": "poly-ui", "dependencies": {"react": "19.3.1"}, '
-        '"devDependencies": {"vite": "^8.0.0"}}\n'
-    )
-    (repo_dir / "bun.lock").write_text(
-        '{\n  "lockfileVersion": 2,\n  "packages": {\n'
-        '    "react": ["react@19.3.1", "", {}, "sha512-x"],\n  }\n}\n'
-    )
     (repo_dir / "tsconfig.json").write_text(
         '{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["web/src/*"]}}}\n'
     )
-    (repo_dir / "go.mod").write_text(
-        "module example.com/polycity\n\ngo 1.24\n\nrequire github.com/spf13/cobra v1.9.1\n"
-    )
-    (repo_dir / "Cargo.toml").write_text(
-        '[package]\nname = "poly_engine"\nversion = "0.1.0"\n[dependencies]\nserde = "1.0"\n'
-    )
+    (repo_dir / "go.mod").write_text("module example.com/polycity\n\ngo 1.24\n")
     (repo_dir / "README.md").write_text(
         "# Poly City\n\n"
         "The `api` module routes incoming HTTP requests and coordinates core workflows.\n"
@@ -113,7 +96,6 @@ def create_polyglot_fixture_repo(repo_dir: Path) -> Path:
     git_commit(
         repo_dir, ["commit", "-m", "feat: initial polyglot city"], date="2026-05-01T10:00:00Z"
     )
-    git_commit(repo_dir, ["tag", "v0.1.0"], date="2026-05-01T10:00:00Z")
 
     for idx, msg in enumerate(["fix: align card and route", "fix: hotfix route schema"], start=2):
         (repo_dir / "api" / "routes.py").write_text(
@@ -122,12 +104,11 @@ def create_polyglot_fixture_repo(repo_dir: Path) -> Path:
         )
         (repo_dir / "web" / "src" / "components" / "Card.tsx").write_text(
             'import { formatTitle } from "@/utils";\n'
-            f"export function Card() {{ debugger; const v={idx}; "
+            f"export function Card() {{ const v={idx}; "
             f"return <div>{{formatTitle('City' + v)}}</div>; }}\n"
         )
         day = f"2026-06-{10 + idx:02d}T12:00:00Z"
         git_commit(repo_dir, ["add", "."], author="alice@example.com", date=day)
         git_commit(repo_dir, ["commit", "-m", msg], author="alice@example.com", date=day)
 
-    git_commit(repo_dir, ["tag", "v0.2.0"], author="alice@example.com", date="2026-06-15T12:00:00Z")
     return repo_dir

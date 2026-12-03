@@ -57,7 +57,7 @@ def _deterministic_file_summary(
     if info.symbols:
         names = ", ".join(s.name for s in info.symbols[:4])
         return f"{info.language.title()} module defining {names}."
-    if info.signals.get("is_test"):
+    if info.is_test:
         return f"Test suite for {Path(rel_path).stem}."
     return f"{info.language.title()} source file ({info.sloc} SLOC)."
 
@@ -101,12 +101,10 @@ def _build_file_entries(
                 file_path=rel,
                 language=info.language,
                 sloc=info.sloc,
-                symbol_count=info.symbol_count,
-                is_test=bool(info.signals.get("is_test")),
+                is_test=info.is_test,
                 summary=_deterministic_file_summary(rel, info, docs_ctx),
                 line_ids=file_line_ids.get(rel, []),
                 imports=graph.imports_by_file.get(rel, []),
-                imported_by=graph.imported_by_file.get(rel, []),
                 git_signals=git_signals.get(rel, GitSignals()),
                 symbols=graph.symbols_by_file.get(rel, []),
             )
@@ -140,7 +138,7 @@ def analyze_repository(
     )
 
     _emit(on_progress, "git_signals", "Computing 90-day Git churn & co-change signals...", 40.0)
-    commit_sha, committed_at, git_signals = parse_head_git_signals(repo_path, set(ast_files.keys()))
+    commit_sha, git_signals = parse_head_git_signals(repo_path, set(ast_files.keys()))
 
     _emit(on_progress, "call_graph", "Building call graph & cross-boundary HTTP seams...", 58.0)
     graph = build_code_graph(repo_path, ast_files)
@@ -173,7 +171,6 @@ def analyze_repository(
         name=docs_ctx.title or repo_slug,
         source=str(repo_path),
         commit_sha=commit_sha,
-        committed_at=committed_at,
         analyzed_at=datetime.now(UTC).isoformat(),
         repo_kind=graph.repo_kind,
         overview=overview,
