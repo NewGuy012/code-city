@@ -44,12 +44,12 @@ class LlmSummaryCache:
 
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(str(self.db_path), timeout=5.0)
-        con.execute("PRAGMA journal_mode=WAL;")
         con.execute("PRAGMA synchronous=NORMAL;")
         return con
 
     def _init_schema(self) -> None:
         with self._lock, contextlib.closing(self._connect()) as con, con:
+            con.execute("PRAGMA journal_mode=WAL;")
             con.execute(
                 """
                 CREATE TABLE IF NOT EXISTS llm_summaries (

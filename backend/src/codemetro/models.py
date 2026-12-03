@@ -24,13 +24,28 @@ def _cached_hints(cls: type[Any]) -> dict[str, Any]:
     return get_type_hints(cls)
 
 
+def _coerce_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in {"true", "1", "yes"}:
+            return True
+        if low in {"false", "0", "no", ""}:
+            return False
+    return bool(value)
+
+
 def _coerce_value(tp: Any, value: Any) -> Any:
     origin = get_origin(tp)
     if origin in (types.UnionType, Union):
         args = [a for a in get_args(tp) if a is not type(None)]
         if len(args) == 1:
-            return _coerce_value(args[0], value)
+            tp = args[0]
+            origin = get_origin(tp)
     if is_dataclass(tp) and isinstance(tp, type):
+        if not isinstance(value, dict):
+            return None
         return tp.from_dict(value) if hasattr(tp, "from_dict") else _dataclass_from_dict(tp, value)
     if origin is list:
         elem_tp = get_args(tp)[0]
@@ -40,21 +55,28 @@ def _coerce_value(tp: Any, value: Any) -> Any:
         if not isinstance(value, dict):
             return {}
         return {_coerce_value(k_tp, k): _coerce_value(v_tp, v) for k, v in value.items()}
+    if tp is bool:
+        return _coerce_bool(value)
     if tp is int and value == "":
         return 0
-    if tp in (str, int, bool, float):
+    if tp in (str, int, float):
         return tp(value)
     return value
 
 
 def _dataclass_from_dict[T](cls: type[T], data: dict[str, Any]) -> T:
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected dict for {cls.__name__}")
     hints = _cached_hints(cls)
     kwargs: dict[str, Any] = {}
     for f in fields(cls):  # type: ignore[arg-type]
         raw = data.get(f.name)
         if raw is not None:
-            kwargs[f.name] = _coerce_value(hints[f.name], raw)
-        elif f.default is not MISSING:
+            coerced = _coerce_value(hints[f.name], raw)
+            if coerced is not None or f.default is None:
+                kwargs[f.name] = coerced
+                continue
+        if f.default is not MISSING:
             kwargs[f.name] = f.default
         elif f.default_factory is not MISSING:
             kwargs[f.name] = f.default_factory()
@@ -77,12 +99,6 @@ class GitSignals(_DictModel):
     bugfix_commits_90d: int = 0
     distinct_authors_90d: int = 0
     cochange_files: list[str] = field(default_factory=list)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> GitSignals:
-        if not isinstance(data, dict):
-            return cls()
-        return _dataclass_from_dict(cls, data)
 
 
 @dataclass(slots=True)
@@ -124,12 +140,6 @@ class CodeWindow(_DictModel):
     highlight_start: int = 1
     highlight_end: int = 1
     code: str = ""
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> CodeWindow | None:  # type: ignore[override]
-        if not isinstance(data, dict):
-            return None
-        return _dataclass_from_dict(cls, data)
 
 
 @dataclass(slots=True)

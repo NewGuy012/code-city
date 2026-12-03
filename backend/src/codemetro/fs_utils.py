@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 from pathlib import Path
 from typing import Any
@@ -116,15 +117,46 @@ def safe_repo_target(repo_root: Path, rel_path: str) -> Path:
     return cand
 
 
-def read_text_limited(path: Path, *, max_bytes: int = MAX_ANALYZED_FILE_BYTES) -> str | None:
-    """Read UTF-8 text if `path` is a regular non-binary file within `max_bytes`."""
+def read_bytes_nofollow(
+    path: Path,
+    *,
+    max_bytes: int = MAX_ANALYZED_FILE_BYTES,
+    allow_truncate: bool = False,
+) -> bytes | None:
+    """Read regular non-symlink bytes from `path` up to `max_bytes`."""
+    if not hasattr(os, "O_NOFOLLOW") and path.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        if not path.is_file() or path.stat().st_size > max_bytes:
-            return None
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        return None if "\x00" in text[:1024] else text
+        fd = os.open(path, flags)
     except OSError:
         return None
+    try:
+        fh = os.fdopen(fd, "rb")
+    except OSError:
+        os.close(fd)
+        return None
+    with fh:
+        try:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            if not allow_truncate and st.st_size > max_bytes:
+                return None
+            raw = fh.read(max_bytes if allow_truncate else max_bytes + 1)
+        except OSError:
+            return None
+    if not allow_truncate and len(raw) > max_bytes:
+        return None
+    return raw
+
+
+def read_text_limited(path: Path, *, max_bytes: int = MAX_ANALYZED_FILE_BYTES) -> str | None:
+    """Read UTF-8 text if `path` is a regular non-symlink, non-binary file within `max_bytes`."""
+    raw = read_bytes_nofollow(path, max_bytes=max_bytes, allow_truncate=False)
+    if raw is None or b"\x00" in raw[:1024]:
+        return None
+    return raw.decode("utf-8", errors="ignore")
 
 
 def safe_read_text(
