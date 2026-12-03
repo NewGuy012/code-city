@@ -27,7 +27,7 @@
 ---
 
 > [!NOTE]
-> **Local-first by design:** `codemetro serve` binds to `127.0.0.1` with localhost-only Host/Origin checks and CSP/frame guards, stores HEAD bundles under `.codemetro/`, excludes sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`) from AST scans, bundles, snippets, LLM calls, and static exports, and scrubs local paths from exported `repo.json`.
+> **Local-first by design:** `codemetro serve` and `codemetro dev` bind strictly to loopback (`127.0.0.1` / `localhost`) with localhost-only `Host`/`Origin`/`Referer` checks (enforced in both the stdlib server and Bun dev proxy) and CSP/frame guards. File reads reject symlinks (`O_NOFOLLOW`), remote Git clones block non-public hosts, embedded URL credentials, and unsafe SSH usernames, sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`) are excluded from AST scans, snippets, diffs, LLM calls, and static exports, and local paths are scrubbed from exported `repo.json`.
 
 ## Quickstart
 
@@ -49,9 +49,10 @@ You can also serve the built UI directly from the Python stdlib server (`uv run 
 
 ## Features
 
-- **Transit Map Overview**: Visualizes 4–6 core journeys on an octilinear SVG map with Transfer Hubs, HTTP seam pills, pan/zoom, and one-click SVG export.
-- **Scrolly-Stepper Walkthrough**: Clicking any line docks the map into a compact strip and pairs step cards (`In → Does → Out`, git churn/bus-factor/co-change signals, expandable helper/test stops) with spotlighted source code.
+- **Transit Map Overview**: Visualizes 4–6 core journeys on an octilinear SVG map with Transfer Hubs, HTTP seam pills, **Map Lenses** (`Flow`, `Hotspots`, `Bus Factor`, `Tests`), pan/zoom, and one-click SVG export.
+- **Scrolly-Stepper Walkthrough**: Clicking any line docks the map into a compact strip and pairs step cards (`In → Does → Out`, git churn/bus-factor/co-change signals, expandable helper/test stops) with spotlighted source code and shareable URL hash deep links.
 - **First-PR Toolkit**:
+  - **Git Diff Overlay**: Highlights changed files, upstream callers, affected lines, and linked tests against `main`/`master` or `working`, with stale-HEAD detection in the top bar.
   - **Blast Radius**: Highlights upstream callers, downstream dependencies, affected lines, and linked tests.
   - **Route Finder (`⌘K`)**: Traces the shortest call, import, or HTTP seam path between two files on the map.
   - **File Index**: Searchable drawer across all indexed files, symbols, and tests.
